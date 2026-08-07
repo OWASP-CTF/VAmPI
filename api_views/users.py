@@ -22,6 +22,18 @@ def get_all_users():
 
 
 def debug():
+    # This endpoint dumps every account, so it is administrator-only. It used to
+    # be reachable with no token at all, exposing the whole user table (CWE-200).
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return Response(error_message_helper(resp), 401, mimetype="application/json")
+    user = User.query.filter_by(username=resp['sub']).first()
+    if not user:
+        return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                        mimetype="application/json")
+    if not user.admin:
+        return Response(error_message_helper("Only Admins may access this resource!"), 403,
+                        mimetype="application/json")
     return_value = jsonify({'users': User.get_all_users_debug()})
     return return_value
 

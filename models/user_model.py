@@ -56,7 +56,9 @@ class User(db.Model):
         return {'username': self.username, 'email': self.email}
 
     def json_debug(self):
-        return {'username': self.username, 'password': self.password, 'email': self.email, 'admin': self.admin}
+        # Never serialise the credential itself. Returning the stored password
+        # here leaked every account's secret through /users/v1/_debug (CWE-200).
+        return {'username': self.username, 'email': self.email, 'admin': self.admin}
 
     @staticmethod
     def get_all_users():

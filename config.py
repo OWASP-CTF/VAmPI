@@ -1,4 +1,5 @@
 import os
+import secrets
 import connexion
 from flask import jsonify
 from flask_sqlalchemy import SQLAlchemy
@@ -10,7 +11,12 @@ SQLALCHEMY_DATABASE_URI = 'sqlite:///' + os.path.join(vuln_app.app.root_path, 'd
 vuln_app.app.config['SQLALCHEMY_DATABASE_URI'] = SQLALCHEMY_DATABASE_URI
 vuln_app.app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
-vuln_app.app.config['SECRET_KEY'] = 'random'
+# The JWT signing key. Taken from the environment when supplied, otherwise a
+# fresh 256-bit key is generated per process: unknown to an attacker either
+# way, and never a literal committed to the repository. Deployments that run
+# more than one worker, or that need tokens to survive a restart, must set
+# SECRET_KEY so every process signs with the same value.
+vuln_app.app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_urlsafe(32)
 # start the db
 db = SQLAlchemy(vuln_app.app)
 

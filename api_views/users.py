@@ -48,6 +48,9 @@ def me():
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
         responseObject = {
             'status': 'success',
             'data': {
@@ -158,6 +161,9 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
         # Always validate with the bounded pattern. The previous alternative
         # used nested quantifiers ("([-.\w]*[0-9a-zA-Z])*") whose backtracking
         # is exponential in the input length, so a single crafted address hung
@@ -211,6 +217,9 @@ def delete_user(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
         if user.admin:
             if bool(User.delete_user(username)):
                 responseObject = {

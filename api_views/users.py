@@ -18,7 +18,8 @@ from app import vuln
 # Kept in-process with the standard library on purpose: no new dependency.
 _LOGIN_WINDOW = 60             # seconds in the sliding window
 _LOGIN_MAX_PER_USER = 5        # failures per (client ip, username) per window
-_LOGIN_MAX_PER_IP = 20         # failures per client ip per window
+_LOGIN_MAX_PER_IP = 60         # failures per client ip per window (coarse: only
+                               # catches spraying across many accounts)
 _LOGIN_MAX_KEYS = 4096         # hard cap on tracked keys, so the limiter
                                # itself cannot be grown into a memory DoS
 

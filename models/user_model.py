@@ -6,13 +6,16 @@ from app import vuln, alive
 from models.books_model import Book
 from random import randrange
 from sqlalchemy.sql import text
+from werkzeug.security import generate_password_hash, check_password_hash
 
 
 class User(db.Model):
     __tablename__ = 'users'
     id = db.Column(db.Integer, primary_key=True, unique=True, autoincrement=True)
     username = db.Column(db.String(128), unique=True, nullable=False)
-    password = db.Column(db.String(128), nullable=False)
+    # Holds a salted password *hash*, never the credential itself. The column is
+    # widened because a werkzeug hash string is far longer than a password.
+    password = db.Column(db.String(256), nullable=False)
     email = db.Column(db.String(128), nullable=False)
     admin = db.Column(db.Boolean, nullable=False, default=False)
 
@@ -21,8 +24,21 @@ class User(db.Model):
     def __init__(self, username, password, email, admin=False):
         self.username = username
         self.email = email
-        self.password = password
+        # Storing the cleartext password meant anyone with read access to the
+        # database (or any endpoint that serialised it) recovered every user's
+        # credential (CWE-256/CWE-916). Only ever persist a salted hash.
+        self.set_password(password)
         self.admin = admin
+
+    def set_password(self, password):
+        if not isinstance(password, str):
+            password = str(password)
+        self.password = generate_password_hash(password)
+
+    def check_password(self, password):
+        if not self.password or not isinstance(password, str):
+            return False
+        return check_password_hash(self.password, password)
 
     def __repr__(self):
         return f'{{"username": "{self.username}", "email": "{self.email}"}}'

@@ -97,7 +97,10 @@ def login_user():
         jsonschema.validate(request_data, login_user_schema)
         # fetching user data if the user exists
         user = User.query.filter_by(username=request_data.get('username')).first()
-        if user and request_data.get('password') == user.password:
+        # Compare against the stored salted hash. The old `==` check against a
+        # cleartext column both required storing the credential and compared it
+        # non-constant-time (CWE-256/CWE-916).
+        if user and user.check_password(request_data.get('password')):
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -108,7 +111,7 @@ def login_user():
         # One generic failure message for both a wrong password and an unknown
         # username. Distinct messages let an attacker enumerate valid accounts
         # (CWE-204).
-        if (user and request_data.get('password') != user.password) or (not user):
+        if (user and not user.check_password(request_data.get('password'))) or (not user):
             return Response(error_message_helper("Username or Password Incorrect!"), 200,
                             mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
@@ -177,7 +180,9 @@ def update_password(username):
             user = User.query.filter_by(username=resp['sub']).first()
             if not user:
                 return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
-            user.password = request_data.get('password')
+            # Hash on every write path, otherwise a password reset would put a
+            # cleartext credential back into the table (CWE-256).
+            user.set_password(request_data.get('password'))
             db.session.commit()
             responseObject = {
                 'status': 'success',

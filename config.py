@@ -11,13 +11,6 @@ SQLALCHEMY_DATABASE_URI = 'sqlite:///' + os.path.join(vuln_app.app.root_path, 'd
 vuln_app.app.config['SQLALCHEMY_DATABASE_URI'] = SQLALCHEMY_DATABASE_URI
 vuln_app.app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
-# No cap on the request body meant any unauthenticated caller could post an
-# arbitrarily large payload to a JSON route and have the dev server buffer and
-# parse all of it, exhausting memory/CPU (CWE-400 uncontrolled resource
-# consumption). Every legitimate request in this app is a few hundred bytes, so
-# reject anything over 1 MiB with a 413 before it is read.
-vuln_app.app.config['MAX_CONTENT_LENGTH'] = 1 * 1024 * 1024
-
 # The JWT signing key must never be a literal committed to the repo: a public
 # constant lets anyone forge an HS256 token for any `sub` (CWE-798) and defeat
 # every authenticated route. Take it from the environment when the deployer

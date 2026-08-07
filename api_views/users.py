@@ -164,11 +164,17 @@ def update_email(username):
         if not user:
             return Response(error_message_helper("Invalid token. Please log in again."), 401,
                             mimetype="application/json")
-        # Always validate with the bounded pattern. The previous alternative
+        # Always validate with the bounded pattern. The original alternative
         # used nested quantifiers ("([-.\w]*[0-9a-zA-Z])*") whose backtracking
         # is exponential in the input length, so a single crafted address hung
         # the worker (CWE-1333). This pattern has no ambiguous nesting.
-        regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
+        #
+        # It is still not linear: "[a-z0-9]+[\._]?[a-z0-9]+" has two adjacent
+        # unbounded quantifiers over overlapping classes, so a non-matching run
+        # of "a" costs O(n^2) to reject. That is harmless only because
+        # update_email_schema now caps the address at 254 characters before
+        # this line is reached. Do not remove that cap.
+        regex = r'^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
         if (re.search(regex, str(request_data.get('email')))):
             user.email = request_data.get('email')
             db.session.commit()

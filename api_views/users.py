@@ -129,6 +129,41 @@ def token_validator(auth_header):
         return {'error': 'Invalid token. Please log in again.'}
 
 
+# Longest address RFC 5321 permits; bounds the work before any scanning.
+MAX_EMAIL_LENGTH = 254
+
+# Each pattern is anchored and free of nested quantifiers, so every one of them
+# runs in time linear in the length of the segment it is applied to.
+_EMAIL_LOCAL_RE = re.compile(r"^[0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])?$")
+# Two characters minimum, mirroring the original pattern's "(label\.)+" group.
+_EMAIL_LABEL_RE = re.compile(r"^[0-9a-zA-Z][-\w]*[0-9a-zA-Z]$")
+_EMAIL_TLD_RE = re.compile(r"^[a-zA-Z]{2,9}$")
+
+
+def is_valid_email(email):
+    """Validate an address without catastrophic backtracking.
+
+    Splitting on the structural separators first means each sub-pattern sees a
+    short, well-delimited segment and no pattern ever has to explore
+    alternative ways of dividing the input.
+    """
+    if not email or len(email) > MAX_EMAIL_LENGTH:
+        return False
+    parts = email.split('@')
+    if len(parts) != 2:
+        return False
+    local, domain = parts
+    if not _EMAIL_LOCAL_RE.match(local):
+        return False
+    labels = domain.split('.')
+    # At least one label plus a TLD, matching the original pattern's "(label\.)+tld".
+    if len(labels) < 2:
+        return False
+    if not _EMAIL_TLD_RE.match(labels[-1]):
+        return False
+    return all(_EMAIL_LABEL_RE.match(label) for label in labels[:-1])
+
+
 def update_email(username):
     request_data = request.get_json()
     try:
@@ -140,40 +175,20 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
+        if is_valid_email(str(request_data.get('email'))):
+            user.email = request_data.get('email')
+            db.session.commit()
+            responseObject = {
+                'status': 'success',
+                'data': {
+                    'username': user.username,
+                    'email': user.email
                 }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            }
+            return Response(json.dumps(responseObject), 204, mimetype="application/json")
         else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            return Response(error_message_helper("Please Provide a valid email address."), 400,
+                            mimetype="application/json")
 
 
 def update_password(username):

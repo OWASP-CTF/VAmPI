@@ -1,96 +1,12 @@
 import re
-import threading
-import time
 import jsonschema
 import jwt
 
-from collections import deque
 from config import db, vuln_app
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
 from app import vuln
-
-# Login had no throttling at all, so an attacker could replay the endpoint
-# without limit and brute-force or credential-stuff any account (CWE-307).
-# Only FAILED attempts are counted, in a sliding window, so a legitimate user
-# with the right password is never slowed down; a success clears the counters.
-# Kept in-process with the standard library on purpose: no new dependency.
-_LOGIN_WINDOW = 60             # seconds in the sliding window
-_LOGIN_MAX_PER_USER = 5        # failures per (client ip, username) per window
-_LOGIN_MAX_PER_IP = 60         # failures per client ip per window (coarse: only
-                               # catches spraying across many accounts)
-_LOGIN_MAX_KEYS = 4096         # hard cap on tracked keys, so the limiter
-                               # itself cannot be grown into a memory DoS
-
-_login_failures = {}           # key -> deque of monotonic timestamps
-_login_failures_lock = threading.Lock()
-
-
-def _login_keys(client_ip, username):
-    # One fine-grained key per (client ip, username) and one coarse key per
-    # client ip, to catch stuffing that sprays many usernames from one source.
-    # Username is truncated so an attacker cannot store megabyte-sized keys.
-    return (((client_ip, str(username)[:64]), _LOGIN_MAX_PER_USER),
-            ((client_ip, None), _LOGIN_MAX_PER_IP))
-
-
-def _login_prune(now):
-    # Caller holds the lock. Drop timestamps that fell out of the window and
-    # any key left empty, keeping the table proportional to live traffic.
-    cutoff = now - _LOGIN_WINDOW
-    for key in list(_login_failures.keys()):
-        hits = _login_failures[key]
-        while hits and hits[0] <= cutoff:
-            hits.popleft()
-        if not hits:
-            del _login_failures[key]
-
-
-def _login_retry_after(client_ip, username):
-    # Returns the number of seconds to wait if this caller is over a limit,
-    # or 0 when the request may proceed.
-    now = time.monotonic()
-    with _login_failures_lock:
-        _login_prune(now)
-        for key, limit in _login_keys(client_ip, username):
-            hits = _login_failures.get(key)
-            if hits is not None and len(hits) >= limit:
-                return max(1, int(_LOGIN_WINDOW - (now - hits[0])) + 1)
-    return 0
-
-
-def _login_record_failure(client_ip, username):
-    now = time.monotonic()
-    with _login_failures_lock:
-        _login_prune(now)
-        for key, limit in _login_keys(client_ip, username):
-            hits = _login_failures.get(key)
-            if hits is None:
-                if len(_login_failures) >= _LOGIN_MAX_KEYS:
-                    # Table is full of live entries: evict the least recently
-                    # active key rather than growing without bound.
-                    stalest = min(_login_failures, key=lambda k: _login_failures[k][-1])
-                    del _login_failures[stalest]
-                # maxlen bounds each key: we only need to know we are at or
-                # over the limit, not the full history.
-                hits = deque(maxlen=limit + 1)
-                _login_failures[key] = hits
-            hits.append(now)
-
-
-def _login_record_success(client_ip, username):
-    # Proving you know the password clears the penalty for this identity and
-    # for the source address, so a real user is never locked out.
-    with _login_failures_lock:
-        for key, _ in _login_keys(client_ip, username):
-            _login_failures.pop(key, None)
-
-
-def _client_ip():
-    # Deliberately NOT X-Forwarded-For: that header is attacker-controlled and
-    # would let a brute-forcer rotate it to reset its own counter.
-    return request.remote_addr or "unknown"
 
 
 def error_message_helper(msg):
@@ -188,31 +104,15 @@ def register_user():
 def login_user():
     request_data = request.get_json()
 
-    # Schema validation stays first so a malformed body still gets its 400.
     try:
+        # validate the data are in the correct form
         jsonschema.validate(request_data, login_user_schema)
-    except jsonschema.exceptions.ValidationError as exc:
-        return Response(error_message_helper(exc.message), 400, mimetype="application/json")
-
-    # Throttle check runs before the lookup and before any password check, so a
-    # brute-forcer gets no database work and no timing signal out of us. It sits
-    # outside the try below on purpose: the bare `except` there must never be
-    # able to swallow this and fail open.
-    client_ip = _client_ip()
-    username = request_data.get('username')
-    retry_after = _login_retry_after(client_ip, username)
-    if retry_after:
-        return Response(error_message_helper("Too many failed login attempts. Please try again later."),
-                        429, headers={"Retry-After": str(retry_after)}, mimetype="application/json")
-
-    try:
         # fetching user data if the user exists
-        user = User.query.filter_by(username=username).first()
+        user = User.query.filter_by(username=request_data.get('username')).first()
         # Compare against the stored salted hash. The old `==` check against a
         # cleartext column both required storing the credential and compared it
         # non-constant-time (CWE-256/CWE-916).
         if user and user.check_password(request_data.get('password')):
-            _login_record_success(client_ip, username)
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -223,9 +123,11 @@ def login_user():
         # One generic failure message for both a wrong password and an unknown
         # username. Distinct messages let an attacker enumerate valid accounts
         # (CWE-204).
-        _login_record_failure(client_ip, username)
-        return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                        mimetype="application/json")
+        if (user and not user.check_password(request_data.get('password'))) or (not user):
+            return Response(error_message_helper("Username or Password Incorrect!"), 200,
+                            mimetype="application/json")
+    except jsonschema.exceptions.ValidationError as exc:
+        return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     except:
         return Response(error_message_helper("An error occurred!"), 200, mimetype="application/json")
 

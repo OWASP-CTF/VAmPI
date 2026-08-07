@@ -6,7 +6,8 @@ from config import db, vuln_app
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
-from app import vuln
+from api_views.rate_limit import (account_attempt, account_rate_limited_response,
+                                  account_succeeded, rate_limit_ip)
 
 
 def error_message_helper(msg):
@@ -20,10 +21,6 @@ def get_all_users():
     return_value = jsonify({'users': User.get_all_users()})
     return return_value
 
-
-def debug():
-    return_value = jsonify({'users': User.get_all_users_debug()})
-    return return_value
 
 def me():
     resp = token_validator(request.headers.get('Authorization'))
@@ -49,6 +46,7 @@ def get_by_username(username):
         return Response(error_message_helper("User not found"), 404, mimetype="application/json")
 
 
+@rate_limit_ip
 def register_user():
     request_data = request.get_json()
     # check if user already exists
@@ -57,16 +55,11 @@ def register_user():
         try:
             # validate the data are in the correct form
             jsonschema.validate(request_data, register_user_schema)
-            if vuln and 'admin' in request_data:  # User is possible to define if she/he wants to be an admin !!
-                if request_data['admin']:
-                    admin = True
-                else:
-                    admin = False
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'], admin=admin)
-            else:
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'])
+            # Only the username, password and email are taken from the request
+            # body. Any other attribute a client supplies -- notably "admin" --
+            # is ignored, so privilege cannot be self-assigned at registration.
+            user = User(username=request_data['username'], password=request_data['password'],
+                        email=request_data['email'])
             db.session.add(user)
             db.session.commit()
 
@@ -82,6 +75,7 @@ def register_user():
         return Response(error_message_helper("User already exists. Please Log in."), 200, mimetype="application/json")
 
 
+@rate_limit_ip
 def login_user():
     request_data = request.get_json()
 
@@ -91,6 +85,9 @@ def login_user():
         # fetching user data if the user exists
         user = User.query.filter_by(username=request_data.get('username')).first()
         if user and request_data.get('password') == user.password:
+            # A valid login clears the account's failure history, so a user who
+            # mistypes their password a few times is not locked out afterwards.
+            account_succeeded(request_data.get('username'))
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -98,16 +95,16 @@ def login_user():
                 'auth_token': auth_token
             }
             return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        if vuln:  # Password Enumeration
-            if user and request_data.get('password') != user.password:
-                return Response(error_message_helper("Password is not correct for the given username."), 200,
-                                mimetype="application/json")
-            elif not user:  # User enumeration
-                return Response(error_message_helper("Username does not exist"), 200, mimetype="application/json")
-        else:
-            if (user and request_data.get('password') != user.password) or (not user):
-                return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                                mimetype="application/json")
+        # Past this point the attempt has failed. Count it against the targeted
+        # account so guessing is throttled even when spread across addresses.
+        retry_after = account_attempt(request_data.get('username'))
+        if retry_after is not None:
+            return account_rate_limited_response(retry_after)
+        # A wrong username and a wrong password are reported identically, so the
+        # response cannot be used to tell whether an account exists.
+        if (user and request_data.get('password') != user.password) or (not user):
+            return Response(error_message_helper("Username or Password Incorrect!"), 200,
+                            mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
         return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     except:
@@ -129,6 +126,41 @@ def token_validator(auth_header):
         return {'error': 'Invalid token. Please log in again.'}
 
 
+# Longest address RFC 5321 permits; bounds the work before any scanning.
+MAX_EMAIL_LENGTH = 254
+
+# Each pattern is anchored and free of nested quantifiers, so every one of them
+# runs in time linear in the length of the segment it is applied to.
+_EMAIL_LOCAL_RE = re.compile(r"^[0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])?$")
+# Two characters minimum, mirroring the original pattern's "(label\.)+" group.
+_EMAIL_LABEL_RE = re.compile(r"^[0-9a-zA-Z][-\w]*[0-9a-zA-Z]$")
+_EMAIL_TLD_RE = re.compile(r"^[a-zA-Z]{2,9}$")
+
+
+def is_valid_email(email):
+    """Validate an address without catastrophic backtracking.
+
+    Splitting on the structural separators first means each sub-pattern sees a
+    short, well-delimited segment and no pattern ever has to explore
+    alternative ways of dividing the input.
+    """
+    if not email or len(email) > MAX_EMAIL_LENGTH:
+        return False
+    parts = email.split('@')
+    if len(parts) != 2:
+        return False
+    local, domain = parts
+    if not _EMAIL_LOCAL_RE.match(local):
+        return False
+    labels = domain.split('.')
+    # At least one label plus a TLD, matching the original pattern's "(label\.)+tld".
+    if len(labels) < 2:
+        return False
+    if not _EMAIL_TLD_RE.match(labels[-1]):
+        return False
+    return all(_EMAIL_LABEL_RE.match(label) for label in labels[:-1])
+
+
 def update_email(username):
     request_data = request.get_json()
     try:
@@ -140,40 +172,20 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
+        if is_valid_email(str(request_data.get('email'))):
+            user.email = request_data.get('email')
+            db.session.commit()
+            responseObject = {
+                'status': 'success',
+                'data': {
+                    'username': user.username,
+                    'email': user.email
                 }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            }
+            return Response(json.dumps(responseObject), 204, mimetype="application/json")
         else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            return Response(error_message_helper("Please Provide a valid email address."), 400,
+                            mimetype="application/json")
 
 
 def update_password(username):
@@ -183,17 +195,14 @@ def update_password(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         if request_data.get('password'):
-            if vuln:  # Unauthorized update of password of another user
-                user = User.query.filter_by(username=username).first()
-                if user:
-                    user.password = request_data.get('password')
-                    db.session.commit()
-                else:
-                    return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
-            else:
-                user = User.query.filter_by(username=resp['sub']).first()
-                user.password = request_data.get('password')
-                db.session.commit()
+            # The target account is taken from the authenticated token subject,
+            # never from the caller-controlled path segment, so a caller can
+            # only ever change their own password.
+            user = User.query.filter_by(username=resp['sub']).first()
+            if not user:
+                return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
+            user.password = request_data.get('password')
+            db.session.commit()
             responseObject = {
                 'status': 'success',
                 'Password': 'Updated.'

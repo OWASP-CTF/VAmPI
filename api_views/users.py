@@ -17,6 +17,11 @@ def error_message_helper(msg):
 
 
 def get_all_users():
+    # Listing every account was reachable with no token at all, handing any
+    # anonymous caller the full username/email roster (CWE-200).
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return Response(error_message_helper(resp), 401, mimetype="application/json")
     return_value = jsonify({'users': User.get_all_users()})
     return return_value
 
@@ -55,6 +60,11 @@ def me():
         
 
 def get_by_username(username):
+    # Same exposure as get_all_users: an unauthenticated caller could confirm
+    # any username and read its email address one lookup at a time (CWE-200).
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return Response(error_message_helper(resp), 401, mimetype="application/json")
     if User.get_user(username):
         return Response(str(User.get_user(username)), 200, mimetype="application/json")
     else:

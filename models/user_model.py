@@ -4,7 +4,7 @@ from sqlalchemy.orm import relationship
 from config import db, vuln_app
 from app import vuln, alive
 from models.books_model import Book
-from random import randrange
+from random import randrange, sample
 from sqlalchemy.sql import text
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -92,9 +92,9 @@ class User(db.Model):
         return User.query.filter_by(username=username).first()
 
     @staticmethod
-    def register_user(username, password, email, admin=False):
+    def register_user(username, password, email, admin=False, book_suffix=None):
         new_user = User(username=username, password=password, email=email, admin=admin)
-        randomint = str(randrange(100))
+        randomint = str(randrange(100)) if book_suffix is None else str(book_suffix)
         new_user.books = [Book(book_title="bookTitle" + randomint, secret_content="secret for bookTitle" + randomint)]
         db.session.add(new_user)
         db.session.commit()
@@ -107,6 +107,13 @@ class User(db.Model):
 
     @staticmethod
     def init_db_users():
-        User.register_user("name1", "pass1", "mail1@mail.com", False)
-        User.register_user("name2", "pass2", "mail2@mail.com", False)
-        User.register_user("admin", "pass1", "admin@mail.com", True)
+        # books.book_title is globally unique, so drawing each seed user's book
+        # suffix independently from randrange(100) collided about 3% of the
+        # time. A collision raised IntegrityError partway through seeding, so
+        # /createdb answered 500 and left the database populated with only the
+        # first user or two. Draw the three suffixes without replacement
+        # instead; the generated titles keep the same "bookTitle<n>" shape.
+        first, second, third = sample(range(100), 3)
+        User.register_user("name1", "pass1", "mail1@mail.com", False, first)
+        User.register_user("name2", "pass2", "mail2@mail.com", False, second)
+        User.register_user("admin", "pass1", "admin@mail.com", True, third)

@@ -6,7 +6,8 @@ from config import db, vuln_app
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
-from app import vuln
+from api_views.rate_limit import (account_attempt, account_rate_limited_response,
+                                  account_succeeded, rate_limit_ip)
 
 
 def error_message_helper(msg):
@@ -45,6 +46,7 @@ def get_by_username(username):
         return Response(error_message_helper("User not found"), 404, mimetype="application/json")
 
 
+@rate_limit_ip
 def register_user():
     request_data = request.get_json()
     # check if user already exists
@@ -73,6 +75,7 @@ def register_user():
         return Response(error_message_helper("User already exists. Please Log in."), 200, mimetype="application/json")
 
 
+@rate_limit_ip
 def login_user():
     request_data = request.get_json()
 
@@ -82,6 +85,9 @@ def login_user():
         # fetching user data if the user exists
         user = User.query.filter_by(username=request_data.get('username')).first()
         if user and request_data.get('password') == user.password:
+            # A valid login clears the account's failure history, so a user who
+            # mistypes their password a few times is not locked out afterwards.
+            account_succeeded(request_data.get('username'))
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -89,6 +95,11 @@ def login_user():
                 'auth_token': auth_token
             }
             return Response(json.dumps(responseObject), 200, mimetype="application/json")
+        # Past this point the attempt has failed. Count it against the targeted
+        # account so guessing is throttled even when spread across addresses.
+        retry_after = account_attempt(request_data.get('username'))
+        if retry_after is not None:
+            return account_rate_limited_response(retry_after)
         # A wrong username and a wrong password are reported identically, so the
         # response cannot be used to tell whether an account exists.
         if (user and request_data.get('password') != user.password) or (not user):

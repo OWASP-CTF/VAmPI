@@ -2,7 +2,7 @@ import datetime
 import jwt
 from sqlalchemy.orm import relationship
 from werkzeug.security import check_password_hash, generate_password_hash
-from config import db, vuln_app
+from config import db, vuln_app, security_log
 from app import vuln, alive
 from models.books_model import Book
 from random import randrange
@@ -57,13 +57,23 @@ class User(db.Model):
 
     @staticmethod
     def decode_auth_token(auth_token):
+        '''
+         Returns the token's claims, or None when the token is unusable.
+
+         A07: connexion calls this as the `x-bearerInfoFunc` for `bearerAuth`
+         and treats *any* truthy return as a successful authentication. The old
+         `{'error': ...}` return value is truthy, so invalid and expired tokens
+         passed the framework-level security check; only each handler's own
+         re-validation stopped them. Returning None makes connexion reject them.
+        '''
         try:
-            payload = jwt.decode(auth_token, vuln_app.app.config.get('SECRET_KEY'), algorithms=["HS256"])
-            return payload
+            return jwt.decode(auth_token, vuln_app.app.config.get('SECRET_KEY'), algorithms=["HS256"])
         except jwt.ExpiredSignatureError:
-            return {'error': 'Signature expired. Please log in again.'}
+            security_log.info('token_rejected reason=expired')
+            return None
         except jwt.InvalidTokenError:
-            return {'error': 'Invalid token. Please log in again.'}
+            security_log.info('token_rejected reason=invalid')
+            return None
 
     def json(self):
         return {'username': self.username, 'email': self.email}

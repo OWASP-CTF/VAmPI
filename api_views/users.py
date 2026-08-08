@@ -8,7 +8,6 @@ from flask import jsonify, Response, request, json
 from models.user_model import User
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
-from app import vuln
 
 # A07: one reply for every failed login. The vulnerable build distinguished
 # "Password is not correct for the given username." from "Username does not
@@ -267,30 +266,39 @@ def update_email(username):
 
 
 def update_password(username):
-    request_data = request.get_json()
-    resp = token_validator(request.headers.get('Authorization'))
-    if "error" in resp:
-        return Response(error_message_helper(resp), 401, mimetype="application/json")
-    else:
-        if request_data.get('password'):
-            if vuln:  # Unauthorized update of password of another user
-                user = User.query.filter_by(username=username).first()
-                if user:
-                    user.password = request_data.get('password')
-                    db.session.commit()
-                else:
-                    return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
-            else:
-                user = User.query.filter_by(username=resp['sub']).first()
-                user.password = request_data.get('password')
-                db.session.commit()
-            responseObject = {
-                'status': 'success',
-                'Password': 'Updated.'
-            }
-            return Response(json.dumps(responseObject), 204, mimetype="application/json")
-        else:
-            return Response(error_message_helper("Malformed Data"), 400, mimetype="application/json")
+    request_data = request.get_json(silent=True)
+    try:
+        jsonschema.validate(request_data, update_password_schema)
+    except jsonschema.exceptions.ValidationError as exc:
+        return Response(error_message_helper(validation_message(exc)), 400, mimetype="application/json")
+
+    user, error = authenticated_user()
+    if error:
+        return error
+
+    # Budget belongs to the authenticated account, not to whatever address the
+    # request arrived from, so one client cannot exhaust it for everybody.
+    if is_exhausted('update_password', user.username):
+        return too_many_requests('update_password')
+    record_event('update_password', user.username)
+
+    # A01: the vulnerable build applied the change to the {username} in the path
+    # with no ownership check at all, so any authenticated user could reset any
+    # other account's password - including the admin's.
+    if username != user.username:
+        security_log.warning('authz_denied user=%s action=update_password target=%s',
+                             log_safe(user.username), log_safe(username))
+        return Response(error_message_helper("You may only update your own password."), 403,
+                        mimetype="application/json")
+
+    user.set_password(request_data['password'])
+    db.session.commit()
+    security_log.info('password_changed username=%s', log_safe(user.username))
+    responseObject = {
+        'status': 'success',
+        'Password': 'Updated.'
+    }
+    return Response(json.dumps(responseObject), 204, mimetype="application/json")
 
 
 def delete_user(username):

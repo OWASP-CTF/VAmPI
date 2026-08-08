@@ -1,35 +1,45 @@
+# A01: every schema sets "additionalProperties": false. Unknown fields used to
+# be carried into the handlers, which is how `"admin": true` at registration
+# turned into a privilege escalation.
+
 register_user_schema = {
     "type": "object",
     "properties": {
-        "username": {"type": "string"},
-        "password": {"type": "string"},
-        "email": {"type": "string"}
+        "username": {"type": "string", "minLength": 1, "maxLength": 128},
+        "password": {"type": "string", "minLength": 1, "maxLength": 128},
+        "email": {"type": "string", "minLength": 3, "maxLength": 254}
     },
-    "required": ["username", "password", "email"]
+    "required": ["username", "password", "email"],
+    "additionalProperties": False
 }
 
 login_user_schema = {
     "type": "object",
     "properties": {
-        "username": {"type": "string"},
-        "password": {"type": "string"}
+        "username": {"type": "string", "maxLength": 128},
+        "password": {"type": "string", "maxLength": 128}
     },
-    "required": ["username", "password"]
+    "required": ["username", "password"],
+    "additionalProperties": False
 }
 
 update_email_schema = {
     "type": "object",
     "properties": {
-        "email": {"type": "string"}
+        # A06: the length cap is the first line of defence for email validation
+        # - the regex never sees an unbounded string.
+        "email": {"type": "string", "minLength": 3, "maxLength": 254}
     },
-    "required": ["email"]
+    "required": ["email"],
+    "additionalProperties": False
 }
 
 add_book_schema = {
     "type": "object",
     "properties": {
-        "book_title": {"type": "string"},
-        "secret": {"type": "string"}
+        "book_title": {"type": "string", "minLength": 1, "maxLength": 128},
+        "secret": {"type": "string", "maxLength": 128}
     },
-    "required": ["book_title", "secret"]
+    "required": ["book_title", "secret"],
+    "additionalProperties": False
 }

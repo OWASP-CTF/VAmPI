@@ -17,5 +17,10 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 ENV vulnerable=1
 ENV tokentimetolive=60
 
+# A02: drop root. `database/` stays writable because GET /createdb rebuilds the
+# SQLite file at runtime; nothing else in the image needs to be.
+RUN adduser -D -H -u 10001 vampi && chown -R vampi:vampi /vampi/database
+USER vampi
+
 ENTRYPOINT ["python"]
 CMD ["app.py"]

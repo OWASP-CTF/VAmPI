@@ -7,7 +7,18 @@ from api_views.rate_limit import is_exhausted, record_event, too_many_requests
 from flask import jsonify, Response, request, json
 from models.user_model import User
 from sqlalchemy.exc import IntegrityError
+from werkzeug.security import check_password_hash, generate_password_hash
 from app import vuln
+
+# A07: one reply for every failed login. The vulnerable build distinguished
+# "Password is not correct for the given username." from "Username does not
+# exist", which is a free username oracle.
+INVALID_CREDENTIALS = "Username or Password Incorrect!"
+
+# A07: a hash to verify against when the username is unknown, so a failed login
+# costs the same wall-clock time whether or not the account exists. Without it
+# the response latency leaks existence just as plainly as the old message did.
+ABSENT_USER_HASH = generate_password_hash('vampi-placeholder-password')
 
 # A07: registration answers the same way whether or not the username was taken.
 # The wording is conditional on purpose - the previous unconditional
@@ -131,35 +142,48 @@ def register_user():
 
 
 def login_user():
-    request_data = request.get_json()
-
+    request_data = request.get_json(silent=True)
     try:
         # validate the data are in the correct form
         jsonschema.validate(request_data, login_user_schema)
-        # fetching user data if the user exists
-        user = User.query.filter_by(username=request_data.get('username')).first()
-        if user and request_data.get('password') == user.password:
-            auth_token = user.encode_auth_token(user.username)
-            responseObject = {
-                'status': 'success',
-                'message': 'Successfully logged in.',
-                'auth_token': auth_token
-            }
-            return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        if vuln:  # Password Enumeration
-            if user and request_data.get('password') != user.password:
-                return Response(error_message_helper("Password is not correct for the given username."), 200,
-                                mimetype="application/json")
-            elif not user:  # User enumeration
-                return Response(error_message_helper("Username does not exist"), 200, mimetype="application/json")
-        else:
-            if (user and request_data.get('password') != user.password) or (not user):
-                return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                                mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
-        return Response(error_message_helper(exc.message), 400, mimetype="application/json")
-    except:
-        return Response(error_message_helper("An error occurred!"), 200, mimetype="application/json")
+        return Response(error_message_helper(validation_message(exc)), 400, mimetype="application/json")
+
+    username = request_data['username']
+    # A06: refuse before any lookup or password hashing happens. Checking the
+    # budget afterwards would let an attacker run guesses at full speed, and
+    # the hash below is deliberately expensive, so an unthrottled attempt is
+    # also a denial-of-service primitive against this single-process server.
+    # Two buckets: per (client, username) so exhausting `admin` cannot lock any
+    # other account out, and per client so rotating the username cannot dodge
+    # the limit entirely. Successful logins are never charged to either.
+    if is_exhausted('login', username):
+        return too_many_requests('login')
+    if is_exhausted('login_client'):
+        return too_many_requests('login_client')
+
+    user = User.query.filter_by(username=username).first()
+    if user is None:
+        # Burn the same hashing time an existing account would have cost.
+        check_password_hash(ABSENT_USER_HASH, request_data['password'])
+        credentials_ok = False
+    else:
+        # A04: compares against the stored hash. The old code compared plaintext.
+        credentials_ok = user.check_password(request_data['password'])
+
+    if not credentials_ok:
+        record_event('login', username)
+        record_event('login_client')
+        security_log.info('login_failed username=%s', log_safe(username))
+        return Response(error_message_helper(INVALID_CREDENTIALS), 401, mimetype="application/json")
+
+    security_log.info('login_success username=%s', log_safe(username))
+    responseObject = {
+        'status': 'success',
+        'message': 'Successfully logged in.',
+        'auth_token': user.encode_auth_token(user.username)
+    }
+    return Response(json.dumps(responseObject), 200, mimetype="application/json")
 
 
 def token_validator(auth_header):

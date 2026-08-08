@@ -9,6 +9,13 @@ from sqlalchemy.sql import text
 from werkzeug.security import generate_password_hash, check_password_hash
 
 
+# Computed exactly once, at import, so that a request which never reaches a real
+# stored hash can still perform one equivalent key-derivation. Deriving it per
+# request would cost a hash *and* a verify and so overshoot the path it is meant
+# to match. The value is a throwaway: nothing authenticates against it.
+_DUMMY_PASSWORD_HASH = generate_password_hash('vampi-dummy-password-never-a-credential')
+
+
 class User(db.Model):
     __tablename__ = 'users'
     id = db.Column(db.Integer, primary_key=True, unique=True, autoincrement=True)
@@ -39,6 +46,20 @@ class User(db.Model):
         if not self.password or not isinstance(password, str):
             return False
         return check_password_hash(self.password, password)
+
+    @staticmethod
+    def dummy_check_password(password):
+        # Constant-work stand-in for check_password on the account-miss path.
+        # Skipping the hash when no user row exists made an unknown username
+        # answer in ~4ms against ~65ms for a real one, so response latency alone
+        # revealed which accounts exist (CWE-208). This runs one genuine
+        # check_password_hash against a fixed throwaway digest -- real work, not
+        # a sleep -- and mirrors check_password's own guards so the two paths
+        # short-circuit under exactly the same conditions. Always False.
+        if not isinstance(password, str):
+            return False
+        check_password_hash(_DUMMY_PASSWORD_HASH, password)
+        return False
 
     def __repr__(self):
         return f'{{"username": "{self.username}", "email": "{self.email}"}}'

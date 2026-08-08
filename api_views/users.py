@@ -84,6 +84,14 @@ def register_user():
                     email=request_data['email'])
         db.session.add(user)
         db.session.commit()
+    else:
+        # Equal work for a taken username. Creating an account derives a
+        # password hash (~40ms); returning straight away here answered in ~4ms,
+        # so the timing channel still distinguished taken from free names even
+        # though the response body does not (CWE-208). Burn one equivalent
+        # key-derivation against a throwaway digest. The stored account is read
+        # only -- never modified, never re-hashed.
+        User.dummy_check_password(request_data['password'])
     # A taken username gets the exact same success-shaped response as a fresh
     # one, and the stored account is left completely untouched. The old
     # "User already exists. Please Log in." reply was an account-existence
@@ -102,7 +110,17 @@ def login_user():
         # Compare against the stored salted hash. The old `==` check against a
         # cleartext column both required storing the credential and compared it
         # non-constant-time (CWE-256/CWE-916).
-        if user and user.check_password(request_data.get('password')):
+        #
+        # Verify exactly once, and do the same key-derivation work whether or
+        # not the username exists. Previously an unknown username returned
+        # without hashing at all (~4ms) while a known one hashed twice (~67ms),
+        # so timing alone re-opened the account-enumeration oracle that the
+        # unified error message below closes (CWE-208).
+        if user:
+            password_ok = user.check_password(request_data.get('password'))
+        else:
+            password_ok = User.dummy_check_password(request_data.get('password'))
+        if password_ok:
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -112,10 +130,11 @@ def login_user():
             return Response(json.dumps(responseObject), 200, mimetype="application/json")
         # One generic failure message for both a wrong password and an unknown
         # username. Distinct messages let an attacker enumerate valid accounts
-        # (CWE-204).
-        if (user and not user.check_password(request_data.get('password'))) or (not user):
-            return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                            mimetype="application/json")
+        # (CWE-204). Reuse the boolean above rather than re-verifying: the
+        # second check_password call was pure waste that doubled the latency
+        # difference between a real and an unknown account.
+        return Response(error_message_helper("Username or Password Incorrect!"), 200,
+                        mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
         return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     except:

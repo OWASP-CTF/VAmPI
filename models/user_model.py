@@ -1,6 +1,7 @@
 import datetime
 import jwt
 from sqlalchemy.orm import relationship
+from werkzeug.security import check_password_hash, generate_password_hash
 from config import db, vuln_app
 from app import vuln, alive
 from models.books_model import Book
@@ -12,7 +13,9 @@ class User(db.Model):
     __tablename__ = 'users'
     id = db.Column(db.Integer, primary_key=True, unique=True, autoincrement=True)
     username = db.Column(db.String(128), unique=True, nullable=False)
-    password = db.Column(db.String(128), nullable=False)
+    # A04: stores a one-way hash, never the password. Werkzeug's digests are
+    # longer than the old String(128) allowed for.
+    password = db.Column(db.String(255), nullable=False)
     email = db.Column(db.String(128), nullable=False)
     admin = db.Column(db.Boolean, nullable=False, default=False)
 
@@ -21,11 +24,21 @@ class User(db.Model):
     def __init__(self, username, password, email, admin=False):
         self.username = username
         self.email = email
-        self.password = password
+        self.set_password(password)
         self.admin = admin
 
     def __repr__(self):
         return f'{{"username": "{self.username}", "email": "{self.email}"}}'
+
+    def set_password(self, password):
+        self.password = generate_password_hash(password)
+
+    def check_password(self, password):
+        # A04: constant-time comparison against the stored hash, replacing the
+        # old plaintext `==`.
+        if not isinstance(password, str):
+            return False
+        return check_password_hash(self.password, password)
 
     def encode_auth_token(self, user_id):
         try:

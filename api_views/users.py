@@ -44,12 +44,10 @@ def get_all_users():
     return return_value
 
 
-def debug():
-    # Challenge-1-Excessive-Data-Exposure: this endpoint used to dump every
-    # user record including the plaintext password.  Credentials are never
-    # returned now (see User.json_debug).
-    return_value = jsonify({'users': User.get_all_users_debug()})
-    return return_value
+# Challenge-1-Excessive-Data-Exposure: the /users/v1/_debug endpoint dumped
+# every user record, passwords included.  A debug view has no place in a
+# production API, so the route has been removed from the OpenAPI contract and
+# the handler deleted.  Nothing serves user credentials any more.
 
 
 def me():
@@ -108,7 +106,9 @@ def register_user():
         except jsonschema.exceptions.ValidationError as exc:
             return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     else:
-        return Response(error_message_helper("User already exists. Please Log in."), 200,
+        # Challenge-2-User-And-Pass-Enumeration: registering an already taken
+        # username must not confirm that the account exists.
+        return Response(error_message_helper("Unable to register with the details provided."), 200,
                         mimetype="application/json")
 
 

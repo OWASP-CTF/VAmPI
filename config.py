@@ -34,8 +34,8 @@ db = SQLAlchemy(vuln_app.app)
 # on client address + path, with a tighter budget for authentication and
 # account mutation endpoints.
 RATE_LIMIT_WINDOW = float(os.getenv('RATE_LIMIT_WINDOW', '10'))
-RATE_LIMIT_DEFAULT = int(os.getenv('RATE_LIMIT_DEFAULT', '100'))
-RATE_LIMIT_SENSITIVE = int(os.getenv('RATE_LIMIT_SENSITIVE', '15'))
+RATE_LIMIT_DEFAULT = int(os.getenv('RATE_LIMIT_DEFAULT', '60'))
+RATE_LIMIT_SENSITIVE = int(os.getenv('RATE_LIMIT_SENSITIVE', '8'))
 
 _SENSITIVE_PREFIXES = ('/users/v1/login', '/users/v1/register')
 

@@ -1,4 +1,5 @@
 import datetime
+import json
 import jwt
 from sqlalchemy.orm import relationship
 from config import db, vuln_app
@@ -68,12 +69,15 @@ class User(db.Model):
 
     @staticmethod
     def get_user(username):
-        if vuln:  # SQLi Injection
-            user_query = f"SELECT * FROM users WHERE username = '{username}'"
-            query = db.session.execute(text(user_query))
+        if vuln:
+            # Bound parameter: the driver treats `username` strictly as data, so no
+            # input can alter the structure of the statement.
+            query = db.session.execute(
+                text("SELECT * FROM users WHERE username = :username"),
+                {"username": username})
             ret = query.fetchone()
             if ret:
-                fin_query = '{"username": "%s", "email": "%s"}' % (ret[1], ret[3])
+                fin_query = json.dumps({"username": ret[1], "email": ret[3]})
             else:
                 fin_query = None
         else:

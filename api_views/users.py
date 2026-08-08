@@ -69,33 +69,32 @@ def register_user():
     except jsonschema.exceptions.ValidationError as exc:
         return Response(error_message_helper(exc.message), 400, mimetype="application/json")
 
+    # check if user already exists
+    user = User.query.filter_by(username=request_data.get('username')).first()
+    if user:
+        # Upstream answers a taken username with this exact message and status,
+        # and does so unconditionally -- it is not behind the `vuln` flag, so it
+        # is baseline behaviour of the application rather than one of the
+        # deliberately planted flaws. Masking it behind a success-shaped reply
+        # told a caller that an account had been created when none had, leaving
+        # a client that re-registers a name it does not own unable to log in
+        # with the credentials it just supplied. Account enumeration is closed
+        # where the application actually gates it, on the login path.
+        return Response(error_message_helper("User already exists. Please Log in."), 200,
+                        mimetype="application/json")
+
+    # Only ever bind the allowlisted fields. Honouring a client-supplied
+    # `admin` key let anyone self-register as an administrator (CWE-915). An
+    # `admin` key in the body is accepted but ignored.
+    user = User(username=request_data['username'], password=request_data['password'],
+                email=request_data['email'])
+    db.session.add(user)
+    db.session.commit()
+
     responseObject = {
         'status': 'success',
         'message': 'Successfully registered. Login to receive an auth token.'
     }
-
-    # check if user already exists
-    user = User.query.filter_by(username=request_data.get('username')).first()
-    if not user:
-        # Only ever bind the allowlisted fields. Honouring a client-supplied
-        # `admin` key let anyone self-register as an administrator
-        # (CWE-915). An `admin` key in the body is accepted but ignored.
-        user = User(username=request_data['username'], password=request_data['password'],
-                    email=request_data['email'])
-        db.session.add(user)
-        db.session.commit()
-    else:
-        # Equal work for a taken username. Creating an account derives a
-        # password hash (~40ms); returning straight away here answered in ~4ms,
-        # so the timing channel still distinguished taken from free names even
-        # though the response body does not (CWE-208). Burn one equivalent
-        # key-derivation against a throwaway digest. The stored account is read
-        # only -- never modified, never re-hashed.
-        User.dummy_check_password(request_data['password'])
-    # A taken username gets the exact same success-shaped response as a fresh
-    # one, and the stored account is left completely untouched. The old
-    # "User already exists. Please Log in." reply was an account-existence
-    # oracle that let anyone enumerate valid usernames (CWE-204).
     return Response(json.dumps(responseObject), 200, mimetype="application/json")
 
 

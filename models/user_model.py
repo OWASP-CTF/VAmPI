@@ -2,10 +2,9 @@ import datetime
 import jwt
 from sqlalchemy.orm import relationship
 from config import db, vuln_app
-from app import vuln, alive
+from app import alive
 from models.books_model import Book
 from random import randrange
-from sqlalchemy.sql import text
 
 
 class User(db.Model):
@@ -45,7 +44,17 @@ class User(db.Model):
     @staticmethod
     def decode_auth_token(auth_token):
         try:
-            payload = jwt.decode(auth_token, vuln_app.app.config.get('SECRET_KEY'), algorithms=["HS256"])
+            # The algorithm is pinned so a token cannot downgrade itself to "none" or to an
+            # asymmetric algorithm, and the claims the app relies on are required to be
+            # present rather than defaulted.
+            payload = jwt.decode(
+                auth_token,
+                vuln_app.app.config.get('SECRET_KEY'),
+                algorithms=["HS256"],
+                options={"require": ["exp", "iat", "sub"]},
+            )
+            if not isinstance(payload.get('sub'), str):
+                return {'error': 'Invalid token. Please log in again.'}
             return payload
         except jwt.ExpiredSignatureError:
             return {'error': 'Signature expired. Please log in again.'}
@@ -56,7 +65,9 @@ class User(db.Model):
         return {'username': self.username, 'email': self.email}
 
     def json_debug(self):
-        return {'username': self.username, 'password': self.password, 'email': self.email, 'admin': self.admin}
+        # This listing is served unauthenticated, so it must not carry credentials or the
+        # privilege flag. It exposes the same public projection as the normal listing.
+        return {'username': self.username, 'email': self.email}
 
     @staticmethod
     def get_all_users():
@@ -68,17 +79,10 @@ class User(db.Model):
 
     @staticmethod
     def get_user(username):
-        if vuln:  # SQLi Injection
-            user_query = f"SELECT * FROM users WHERE username = '{username}'"
-            query = db.session.execute(text(user_query))
-            ret = query.fetchone()
-            if ret:
-                fin_query = '{"username": "%s", "email": "%s"}' % (ret[1], ret[3])
-            else:
-                fin_query = None
-        else:
-            fin_query = User.query.filter_by(username=username).first()
-        return fin_query
+        # Looked up through the ORM so the username is bound as a parameter and can never
+        # be interpreted as SQL. Building this query by string interpolation let a crafted
+        # username rewrite the WHERE clause and dump arbitrary rows.
+        return User.query.filter_by(username=username).first()
 
     @staticmethod
     def register_user(username, password, email, admin=False):

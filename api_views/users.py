@@ -43,8 +43,18 @@ def get_all_users():
 
 
 def debug():
-    return_value = jsonify({'users': User.get_all_users_debug()})
-    return return_value
+    # A01/A04: this dumped every account's plaintext password and admin flag to
+    # anonymous callers. It is now an admin-only view and never returns
+    # credentials of any kind.
+    user, error = authenticated_user()
+    if error:
+        return error
+    if not user.admin:
+        security_log.warning('authz_denied user=%s action=users_debug', log_safe(user.username))
+        return Response(error_message_helper("Only Admins may access this endpoint!"), 403,
+                        mimetype="application/json")
+    return Response(json.dumps({'users': User.get_all_users_admin()}), 200, mimetype="application/json")
+
 
 def me():
     resp = token_validator(request.headers.get('Authorization'))

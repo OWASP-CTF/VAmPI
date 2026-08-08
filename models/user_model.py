@@ -1,4 +1,5 @@
 import datetime
+import json
 import jwt
 from sqlalchemy.orm import relationship
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -28,7 +29,10 @@ class User(db.Model):
         self.admin = admin
 
     def __repr__(self):
-        return f'{{"username": "{self.username}", "email": "{self.email}"}}'
+        # A05: this used to build the JSON by interpolation, so a username
+        # containing a double quote could inject arbitrary fields into any
+        # response that stringified a User.
+        return json.dumps(self.json())
 
     def set_password(self, password):
         self.password = generate_password_hash(password)
@@ -78,16 +82,18 @@ class User(db.Model):
     def json(self):
         return {'username': self.username, 'email': self.email}
 
-    def json_debug(self):
-        return {'username': self.username, 'password': self.password, 'email': self.email, 'admin': self.admin}
+    def json_admin(self):
+        # A01/A04: the debug view used to hand out the plaintext password of
+        # every account. Passwords are hashed now and still never returned.
+        return {'username': self.username, 'email': self.email, 'admin': self.admin}
 
     @staticmethod
     def get_all_users():
         return [User.json(user) for user in User.query.all()]
 
     @staticmethod
-    def get_all_users_debug():
-        return [User.json_debug(user) for user in User.query.all()]
+    def get_all_users_admin():
+        return [User.json_admin(user) for user in User.query.all()]
 
     @staticmethod
     def get_user(username):

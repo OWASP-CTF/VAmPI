@@ -1,12 +1,29 @@
+import hmac
 import re
 import jsonschema
 import jwt
 
 from config import db, vuln_app
 from api_views.json_schemas import *
+from api_views.rate_limit import (
+    client_key,
+    failed_login_limiter,
+    login_limiter,
+    register_limiter,
+    too_many_requests,
+)
 from flask import jsonify, Response, request, json
 from models.user_model import User
-from app import vuln
+
+# RFC 5321 caps an address at 254 characters. Rejecting anything longer bounds the work the
+# validator can be asked to do before the pattern is ever applied.
+EMAIL_MAX_LENGTH = 254
+# No nested quantifiers, so this pattern cannot be driven into catastrophic backtracking.
+EMAIL_REGEX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9._-]+\.[A-Za-z]{2,}")
+
+# Fields a client is allowed to supply when registering. Anything else in the body, in
+# particular "admin", is dropped instead of being assigned onto the new user.
+REGISTRATION_FIELDS = ('username', 'password', 'email')
 
 
 def error_message_helper(msg):
@@ -31,6 +48,9 @@ def me():
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
         responseObject = {
             'status': 'success',
             'data': {
@@ -43,13 +63,20 @@ def me():
         
 
 def get_by_username(username):
-    if User.get_user(username):
-        return Response(str(User.get_user(username)), 200, mimetype="application/json")
+    user = User.get_user(username)
+    if user:
+        return Response(str(user), 200, mimetype="application/json")
     else:
         return Response(error_message_helper("User not found"), 404, mimetype="application/json")
 
 
 def register_user():
+    key = client_key()
+    retry_after = register_limiter.check(key)
+    if retry_after:
+        return too_many_requests(retry_after)
+    register_limiter.hit(key)
+
     request_data = request.get_json()
     # check if user already exists
     user = User.query.filter_by(username=request_data.get('username')).first()
@@ -57,16 +84,10 @@ def register_user():
         try:
             # validate the data are in the correct form
             jsonschema.validate(request_data, register_user_schema)
-            if vuln and 'admin' in request_data:  # User is possible to define if she/he wants to be an admin !!
-                if request_data['admin']:
-                    admin = True
-                else:
-                    admin = False
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'], admin=admin)
-            else:
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'])
+            # Only the allowlisted fields are read off the request. Honouring a client
+            # supplied "admin" here let anyone register themselves as an administrator.
+            attributes = {field: request_data[field] for field in REGISTRATION_FIELDS}
+            user = User(**attributes)
             db.session.add(user)
             db.session.commit()
 
@@ -83,6 +104,14 @@ def register_user():
 
 
 def login_user():
+    key = client_key()
+    # Every attempt is bounded, and failed attempts far more tightly, so the endpoint
+    # cannot be driven as an unlimited credential guessing oracle.
+    retry_after = login_limiter.check(key) or failed_login_limiter.check(key)
+    if retry_after:
+        return too_many_requests(retry_after)
+    login_limiter.hit(key)
+
     request_data = request.get_json()
 
     try:
@@ -90,7 +119,15 @@ def login_user():
         jsonschema.validate(request_data, login_user_schema)
         # fetching user data if the user exists
         user = User.query.filter_by(username=request_data.get('username')).first()
-        if user and request_data.get('password') == user.password:
+        # The comparison always runs, in constant time, against a placeholder when the
+        # username is unknown, so neither timing nor control flow distinguishes the cases.
+        stored_password = user.password if user else ''
+        password_matches = hmac.compare_digest(
+            str(request_data.get('password')).encode('utf-8'),
+            str(stored_password).encode('utf-8'),
+        )
+        if user and password_matches:
+            failed_login_limiter.reset(key)
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',
@@ -98,16 +135,11 @@ def login_user():
                 'auth_token': auth_token
             }
             return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        if vuln:  # Password Enumeration
-            if user and request_data.get('password') != user.password:
-                return Response(error_message_helper("Password is not correct for the given username."), 200,
-                                mimetype="application/json")
-            elif not user:  # User enumeration
-                return Response(error_message_helper("Username does not exist"), 200, mimetype="application/json")
-        else:
-            if (user and request_data.get('password') != user.password) or (not user):
-                return Response(error_message_helper("Username or Password Incorrect!"), 200,
-                                mimetype="application/json")
+        # One message for both an unknown username and a wrong password, so the response
+        # cannot be used to enumerate which usernames exist.
+        failed_login_limiter.hit(key)
+        return Response(error_message_helper("Username or Password Incorrect!"), 200,
+                        mimetype="application/json")
     except jsonschema.exceptions.ValidationError as exc:
         return Response(error_message_helper(exc.message), 400, mimetype="application/json")
     except:
@@ -140,40 +172,26 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
-        else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
+        email = str(request_data.get('email'))
+        # The previous pattern nested quantifiers, so a long unmatchable address made the
+        # engine backtrack exponentially and hung the worker. The length is capped first and
+        # the pattern below matches in linear time on any input.
+        if len(email) > EMAIL_MAX_LENGTH or not EMAIL_REGEX.fullmatch(email):
+            return Response(error_message_helper("Please Provide a valid email address."), 400,
+                            mimetype="application/json")
+        user.email = email
+        db.session.commit()
+        responseObject = {
+            'status': 'success',
+            'data': {
+                'username': user.username,
+                'email': user.email
+            }
+        }
+        return Response(json.dumps(responseObject), 204, mimetype="application/json")
 
 
 def update_password(username):
@@ -182,18 +200,18 @@ def update_password(username):
     if "error" in resp:
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
-        if request_data.get('password'):
-            if vuln:  # Unauthorized update of password of another user
-                user = User.query.filter_by(username=username).first()
-                if user:
-                    user.password = request_data.get('password')
-                    db.session.commit()
-                else:
-                    return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
-            else:
-                user = User.query.filter_by(username=resp['sub']).first()
-                user.password = request_data.get('password')
-                db.session.commit()
+        # A password may only be changed by its owner. The account named in the path is
+        # tied to the authenticated principal instead of being trusted, which is what let
+        # any logged in user overwrite anyone else's password and take over the account.
+        if username != resp['sub']:
+            return Response(error_message_helper("You may only change your own password!"), 401,
+                            mimetype="application/json")
+        if request_data and request_data.get('password'):
+            user = User.query.filter_by(username=resp['sub']).first()
+            if not user:
+                return Response(error_message_helper("User Not Found"), 400, mimetype="application/json")
+            user.password = request_data.get('password')
+            db.session.commit()
             responseObject = {
                 'status': 'success',
                 'Password': 'Updated.'
@@ -209,7 +227,7 @@ def delete_user(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if user.admin:
+        if user and user.admin:
             if bool(User.delete_user(username)):
                 responseObject = {
                     'status': 'success',

@@ -20,7 +20,12 @@ login_user_schema = {
 update_email_schema = {
     "type": "object",
     "properties": {
-        "email": {"type": "string"}
+        # Bounded at the RFC 5321 maximum. The email value is handed to a
+        # regex whose cost grows with the square of the input length, so
+        # leaving it unbounded let one request burn minutes of CPU
+        # (CWE-1333). Validation runs before the regex, so this caps the
+        # regex's input regardless of the pattern's own complexity.
+        "email": {"type": "string", "maxLength": 254}
     },
     "required": ["email"]
 }

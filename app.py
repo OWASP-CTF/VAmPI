@@ -12,6 +12,8 @@ vuln = int(os.getenv('vulnerable', 1))
 alive = int(os.getenv('tokentimetolive', 60))
 
 
-# start the app with port 5000 and debug on!
+# start the app with port 5000. debug must stay off: this module is the
+# container entrypoint, and debug=True exposes the Werkzeug interactive
+# console, which is unauthenticated remote code execution (CWE-489).
 if __name__ == '__main__':
-    vuln_app.run(host='0.0.0.0', port=5000, debug=True)
+    vuln_app.run(host='0.0.0.0', port=5000, debug=False)

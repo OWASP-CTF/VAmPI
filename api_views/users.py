@@ -57,21 +57,19 @@ def debug():
 
 
 def me():
-    resp = token_validator(request.headers.get('Authorization'))
-    if "error" in resp:
-        return Response(error_message_helper(resp), 401, mimetype="application/json")
-    else:
-        user = User.query.filter_by(username=resp['sub']).first()
-        responseObject = {
-            'status': 'success',
-            'data': {
-                'username': user.username,
-                'email': user.email,
-                'admin': user.admin
-            }
+    user, error = authenticated_user()
+    if error:
+        return error
+    responseObject = {
+        'status': 'success',
+        'data': {
+            'username': user.username,
+            'email': user.email,
+            'admin': user.admin
         }
-        return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        
+    }
+    return Response(json.dumps(responseObject), 200, mimetype="application/json")
+
 
 def get_by_username(username):
     if User.get_user(username):

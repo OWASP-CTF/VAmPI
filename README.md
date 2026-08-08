@@ -56,7 +56,7 @@ select the insecure code path were deleted rather than merely defaulted off, so
 | Excessive Data Exposure through debug endpoint | A01 / A04 | `GET /users/v1/_debug` requires an admin token and never returns passwords |
 | User and Password Enumeration | A07 Authentication Failures | Login and registration return one indistinguishable response; failed logins do equal-cost hashing so latency does not leak either |
 | RegexDOS (Denial of Service) | A06 Insecure Design | The catastrophically backtracking email regex is replaced with a linear pattern over a length-capped input |
-| Lack of Resources & Rate Limiting | A06 Insecure Design | Dependency-free throttling keyed per `(client address, username)`. Login counts **failures only** and is checked **before** any lookup or password hashing, so an over-budget guess is refused without the work being done |
+| Lack of Resources & Rate Limiting | A06 Insecure Design | Dependency-free throttling on two levels: a per-`(client, path)` ceiling applied to **every** endpoint via a `before_request` hook, plus tighter credential buckets keyed per `(client, username)`. Login counts **failures only** for its own bucket and is checked **before** any lookup or password hashing, so an over-budget guess is refused without the work being done |
 | JWT authentication bypass via weak signing key | A02 / A04 | `SECRET_KEY` comes from the `secret_key` env var, otherwise a fresh `secrets.token_hex(32)` per process |
 
 Additional issues found and fixed during the same audit:
@@ -83,6 +83,11 @@ Additional issues found and fixed during the same audit:
    keeps the blast radius to one account from one address, and the window is
    30 seconds, but a client that brute-forces an account and then immediately
    needs to log into it will see 429.
+ - The per-`(client, path)` ceiling is not account-aware, so a flood against an
+   endpoint briefly refuses everyone sharing that source address. Its window is
+   5 seconds to bound the collateral, and the ceiling sits well above any burst
+   the ordinary request flows produce. `/` and `/createdb` are exempt because
+   they are boot-critical, as are the Swagger UI's static assets.
 
  - `GET /createdb` is still unauthenticated, so anyone can reset the database. The CTF scorer seeds through this endpoint before it holds any credentials, so requiring a token would break the boot sequence. The reset is logged.
  - `connexion` is held at 2.14.2, its last 2.x release, which caps `flask<2.3` and `werkzeug<2.3`. Moving past those means migrating to connexion 3.x, a breaking ASGI rewrite. The endpoints here parse JSON only and never touch `request.form`/`request.files`, so the multipart parsing issue in Werkzeug 2.2.x is not reachable.

@@ -45,6 +45,15 @@ LIMITS = {
     # creating accounts in bulk is unaffected.
     'register': (60, 60),
     'update_password': (20, 60),
+    # Catch-all, keyed on (client address, request path). The buckets above only
+    # cover credential endpoints, and `login` only counts *failures* - so a
+    # flood of reads, of registrations, or of successful logins met no limit at
+    # all, which is precisely the "Lack of Resources & Rate Limiting" hole this
+    # is supposed to close. This bucket is per path, not per account, so it does
+    # briefly refuse an innocent caller sharing the address - the window is
+    # deliberately 5s to bound that, and the ceiling sits well above any burst
+    # the ordinary request flows produce (at most 5 hits on one path).
+    'request': (15, 5),
 }
 
 # Hard cap on tracked keys. Eviction is least-recently-touched first, which is
@@ -107,3 +116,37 @@ def too_many_requests(action):
     security_log.warning('rate_limited action=%s client=%s', action, client_id())
     body = json.dumps({"status": "fail", "message": "Too many requests. Please try again later."})
     return Response(body, 429, mimetype="application/json")
+
+
+# Paths that must never be throttled. `/` and `/createdb` are boot-critical -
+# a harness polls the former for readiness and seeds through the latter before
+# it holds any credentials - and neither is expensive or leaks anything. The
+# Swagger UI pulls a burst of static assets per page load.
+EXEMPT_PREFIXES = ('/ui', '/openapi.json', '/swagger.json')
+EXEMPT_PATHS = ('/', '/createdb')
+
+
+def throttle_every_request(*args, **kwargs):
+    '''
+     Per-(client, path) ceiling applied to every endpoint.
+
+     The credential buckets alone left most of the API unlimited: reads were
+     never counted, registrations were capped so loosely they may as well not
+     have been, and `login` only charges failures - so an attacker replaying
+     valid credentials, or simply hammering any GET, hit no ceiling at all.
+    '''
+    path = request.path
+    if path in EXEMPT_PATHS or path.startswith(EXEMPT_PREFIXES):
+        return None
+    if is_exhausted('request', path):
+        return too_many_requests('request')
+    record_event('request', path)
+    return None
+
+
+# Registered here rather than in config.py so the limiter stays self-contained;
+# connexion imports this module while building the API, which is before the
+# first request is served.
+from config import vuln_app  # noqa: E402  (circular-import order matters)
+
+vuln_app.app.before_request(throttle_every_request)

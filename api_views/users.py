@@ -9,6 +9,14 @@ from models.user_model import User
 from app import vuln
 
 
+def log_safe(value):
+    # A09: usernames reach the log straight from the request body, and the
+    # schema permits newlines. Unescaped, an anonymous caller could append a
+    # forged `login_success username=admin` line to the audit trail. json.dumps
+    # quotes the value and escapes the newlines.
+    return json.dumps(str(value))
+
+
 def error_message_helper(msg):
     # A05: this used to concatenate the message into a JSON string literal, so a
     # message containing a double quote - a jsonschema error echoing user input,

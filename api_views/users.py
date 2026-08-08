@@ -1,12 +1,43 @@
 import re
 import jsonschema
 import jwt
+import threading
+import time
+from collections import defaultdict, deque
 
 from config import db, vuln_app
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
 from app import vuln
+
+
+LOGIN_ATTEMPT_LIMIT = 5
+LOGIN_ATTEMPT_WINDOW = 60
+_login_attempts = defaultdict(deque)
+_login_attempts_lock = threading.Lock()
+
+
+def _login_rate_limit_key():
+    return request.remote_addr or "unknown"
+
+
+def _login_rate_limited(key):
+    now = time.monotonic()
+    cutoff = now - LOGIN_ATTEMPT_WINDOW
+    with _login_attempts_lock:
+        attempts = _login_attempts[key]
+        while attempts and attempts[0] <= cutoff:
+            attempts.popleft()
+        if len(attempts) >= LOGIN_ATTEMPT_LIMIT:
+            return True
+        attempts.append(now)
+        return False
+
+
+def _clear_login_attempts(key):
+    with _login_attempts_lock:
+        _login_attempts.pop(key, None)
 
 
 def error_message_helper(msg):
@@ -83,6 +114,13 @@ def register_user():
 
 
 def login_user():
+    rate_limit_key = _login_rate_limit_key()
+    if _login_rate_limited(rate_limit_key):
+        response = Response(error_message_helper("Too many login attempts. Please try again later."), 429,
+                            mimetype="application/json")
+        response.headers['Retry-After'] = str(LOGIN_ATTEMPT_WINDOW)
+        return response
+
     request_data = request.get_json()
 
     try:
@@ -91,6 +129,7 @@ def login_user():
         # fetching user data if the user exists
         user = User.query.filter_by(username=request_data.get('username')).first()
         if user and request_data.get('password') == user.password:
+            _clear_login_attempts(rate_limit_key)
             auth_token = user.encode_auth_token(user.username)
             responseObject = {
                 'status': 'success',

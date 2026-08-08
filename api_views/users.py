@@ -1,7 +1,7 @@
 import re
 import jsonschema
 
-from config import db, vuln_app
+from config import db, vuln_app, security_log
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
@@ -147,6 +147,26 @@ def token_validator(auth_header):
     if not payload or not payload.get('sub'):
         return {'error': 'Invalid token. Please log in again.'}
     return payload
+
+
+def authenticated_user():
+    '''
+     Resolve the caller into a User row.
+
+     Returns (user, None) on success, or (None, Response) with the 401 to send.
+     A10: every handler used to do `User.query...first()` and dereference the
+     result, so a valid token for a since-deleted account raised AttributeError
+     and became a 500.
+    '''
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return None, Response(error_message_helper(resp), 401, mimetype="application/json")
+    user = User.query.filter_by(username=resp['sub']).first()
+    if user is None:
+        security_log.info('token_rejected reason=unknown_subject')
+        return None, Response(error_message_helper("Invalid token. Please log in again."), 401,
+                              mimetype="application/json")
+    return user, None
 
 
 def update_email(username):

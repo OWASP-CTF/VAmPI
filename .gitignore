@@ -95,3 +95,7 @@ venv.bak/
 .mypy_cache/
 
 .idea/
+
+# Runtime SQLite artifact - GET /createdb rebuilds it. Committing it would
+# ship a stale seed, and Dockerfile COPY would bake it into the image.
+database/*.db

@@ -2,3 +2,4 @@ Dockerfile
 .dockerignore
 README.md
 docker-compose.yaml
+database/*.db

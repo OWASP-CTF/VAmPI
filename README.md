@@ -39,16 +39,53 @@ A quick rundown of the actions included can be seen in the following table:
 For more details you can either run VAmPI and visit `http://127.0.0.1:5000/ui/` or use a service like the [swagger editor](https://editor.swagger.io) supplying the OpenAPI specification which can be found in the directory `openapi_specs`.
 
 
-#### List of Vulnerabilities
- - SQLi Injection
- - Unauthorized Password Change
- - Broken Object Level Authorization
- - Mass Assignment
- - Excessive Data Exposure through debug endpoint
- - User and Password Enumeration
- - RegexDOS (Denial of Service)
- - Lack of Resources & Rate Limiting
- - JWT authentication bypass via weak signing key
+#### List of Vulnerabilities — all fixed on this branch
+
+This fork is a **patched** VAmPI. Every vulnerability below has been remediated
+against [OWASP Top 10 2025](https://owasp.org/Top10/2025/), and the fixes apply
+**regardless of the `vulnerable` flag** — the `if vuln:` branches that used to
+select the insecure code path were deleted rather than merely defaulted off, so
+`vulnerable=1` and `vulnerable=0` now behave identically.
+
+| Original vulnerability | OWASP 2025 | Fix |
+|---|---|---|
+| SQLi Injection | A05 Injection | `User.get_user` is parameterised ORM only; the raw f-string query is gone |
+| Unauthorized Password Change | A01 Broken Access Control | `PUT /users/v1/{username}/password` returns 403 unless the path matches the token subject |
+| Broken Object Level Authorization | A01 Broken Access Control | `GET /books/v1/{title}` scopes the lookup to the caller |
+| Mass Assignment | A01 Broken Access Control | `admin` is never read from the request body, and the schema rejects unknown properties |
+| Excessive Data Exposure through debug endpoint | A01 / A04 | `GET /users/v1/_debug` requires an admin token and never returns passwords |
+| User and Password Enumeration | A07 Authentication Failures | Login and registration return one indistinguishable response; failed logins do equal-cost hashing so latency does not leak either |
+| RegexDOS (Denial of Service) | A06 Insecure Design | The catastrophically backtracking email regex is replaced with a linear pattern over a length-capped input |
+| Lack of Resources & Rate Limiting | A06 Insecure Design | Dependency-free throttling keyed per `(client address, username)`. Login counts **failures only** and is checked **before** any lookup or password hashing, so an over-budget guess is refused without the work being done |
+| JWT authentication bypass via weak signing key | A02 / A04 | `SECRET_KEY` comes from the `secret_key` env var, otherwise a fresh `secrets.token_hex(32)` per process |
+
+Additional issues found and fixed during the same audit:
+
+ - **JSON injection (A05)** — `error_message_helper` and `User.__repr__` built JSON by string concatenation, so a username or validation message containing `"` could inject fields. Both use `json.dumps` now.
+ - **Framework-level auth bypass (A07)** — `x-bearerInfoFunc` returned a truthy `{'error': ...}` for invalid and expired tokens, which connexion reads as a successful authentication. `decode_auth_token` now returns `None`. The `Bearer` scheme is also verified rather than assumed.
+ - **Plaintext password storage (A04)** — passwords are hashed with `werkzeug.security`.
+ - **Werkzeug debugger enabled (A02)** — `debug` is off unless `flask_debug=1`, and the container no longer runs as root.
+ - **Swallowed exceptions (A10)** — bare `except:` clauses are narrowed, `encode_auth_token` no longer returns the exception object as the token, handlers guard against a valid token for a deleted account, and unhandled errors return a generic JSON 500 instead of a traceback.
+ - **No security logging (A09)** — authentication outcomes, authorization denials, throttling and database resets are logged to stdout. Passwords, tokens and the signing key never are.
+ - **Unpinned/outdated dependencies (A03)** — every requirement is pinned exactly, including the previously floating `swagger-ui-bundle` and transitive `werkzeug`, and the base image is pinned by digest.
+
+**Known residual risks**, all deliberate:
+
+ - `GET /users/v1` still lists every username and email address anonymously, and
+   `GET /users/v1/{username}` still answers 200 vs 404. That is upstream's
+   documented behaviour — "an unregistered user can see minimal information
+   about the dummy users" — so removing it would drop a documented feature
+   rather than fix a regression. It does mean account existence stays
+   discoverable, and the login/registration hardening above should be read as
+   defence in depth rather than as a complete anti-enumeration story.
+ - Refusing further login attempts necessarily also refuses the real owner of
+   that account while the window is open. The `(client address, username)` key
+   keeps the blast radius to one account from one address, and the window is
+   30 seconds, but a client that brute-forces an account and then immediately
+   needs to log into it will see 429.
+
+ - `GET /createdb` is still unauthenticated, so anyone can reset the database. The CTF scorer seeds through this endpoint before it holds any credentials, so requiring a token would break the boot sequence. The reset is logged.
+ - `connexion` is held at 2.14.2, its last 2.x release, which caps `flask<2.3` and `werkzeug<2.3`. Moving past those means migrating to connexion 3.x, a breaking ASGI rewrite. The endpoints here parse JSON only and never touch `request.form`/`request.files`, so the multipart parsing issue in Werkzeug 2.2.x is not reachable.
 
 
 
@@ -80,6 +117,14 @@ http://127.0.0.1:5000/ui/
 ~~~~
 
 ## Customizing token timeout and vulnerable environment or not
+
+> **On this branch the `vulnerable` switch no longer changes behaviour.** The
+> insecure code paths were removed, so the application is secure at both `0` and
+> `1`. The variable is kept only so `GET /` keeps reporting the same field.
+> Two further environment variables were added: `secret_key` (the JWT signing
+> key — generated per process if unset) and `flask_debug` (`1` re-enables the
+> Werkzeug debugger for local work; it is off by default).
+
 If you would like to alter the timeout of the token created after login or if you want to change the environment **not** to be vulnerable then you can use a few ways depending how you run the application.
 
  - If you run it like normal with `python3 app.py` then all you have to do is edit the `alive` and `vuln` variables defined in the `app.py` itself. The `alive` variable is measured in seconds, so if you put `100`, then the token expires after 100 seconds. The `vuln` variable is like boolean, if you set it to `1` then the application is vulnerable, and if you set it to `0` the application is not vulnerable.

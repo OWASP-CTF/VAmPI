@@ -17,6 +17,18 @@ def log_safe(value):
     return json.dumps(str(value))
 
 
+def validation_message(exc):
+    # A04: never echo the submitted value. `exc.message` quotes the instance,
+    # so a too-long password came back to the caller in the 400 body. The
+    # `required` and `additionalProperties` messages name only properties, so
+    # they stay as-is - they are the useful ones.
+    if exc.validator in ('required', 'additionalProperties'):
+        return exc.message
+    if exc.path:
+        return "Invalid value for '{}'.".format(exc.path[0])
+    return "Please provide a proper JSON body."
+
+
 def error_message_helper(msg):
     # A05: this used to concatenate the message into a JSON string literal, so a
     # message containing a double quote - a jsonschema error echoing user input,

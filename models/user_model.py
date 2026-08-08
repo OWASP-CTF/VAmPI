@@ -6,7 +6,6 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from config import db, vuln_app, security_log
 from app import alive
 from models.books_model import Book
-from random import randrange
 
 
 class User(db.Model):
@@ -105,8 +104,14 @@ class User(db.Model):
     @staticmethod
     def register_user(username, password, email, admin=False):
         new_user = User(username=username, password=password, email=email, admin=admin)
-        randomint = str(randrange(100))
-        new_user.books = [Book(book_title="bookTitle" + randomint, secret_content="secret for bookTitle" + randomint)]
+        # `books.book_title` carries a GLOBAL unique constraint, but this used
+        # to pick `"bookTitle" + randrange(100)` independently per user - so
+        # roughly 3% of seeds collided, the commit raised IntegrityError, and
+        # GET /createdb died part-way through leaving name2 and admin missing.
+        # Deriving the title from the (already unique) username makes the seed
+        # deterministic and collision-free.
+        book_title = "bookTitle-" + username
+        new_user.books = [Book(book_title=book_title, secret_content="secret for " + book_title)]
         db.session.add(new_user)
         db.session.commit()
 

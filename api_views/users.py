@@ -20,6 +20,13 @@ INVALID_CREDENTIALS = "Username or Password Incorrect!"
 # the response latency leaks existence just as plainly as the old message did.
 ABSENT_USER_HASH = generate_password_hash('vampi-placeholder-password')
 
+EMAIL_MAX_LENGTH = 254
+# A06: the vulnerable pattern nested quantifiers - `([-.\w]*[0-9a-zA-Z])*` -
+# which backtracks catastrophically, so a crafted address pinned a CPU for
+# minutes. This one has no nested quantifier and is matched with fullmatch()
+# against an already length-capped string.
+EMAIL_REGEX = re.compile(r'[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,63}')
+
 # A07: registration answers the same way whether or not the username was taken.
 # The wording is conditional on purpose - the previous unconditional
 # "Successfully registered" told a caller whose username already existed to go
@@ -221,50 +228,42 @@ def authenticated_user():
 
 
 def update_email(username):
-    request_data = request.get_json()
+    request_data = request.get_json(silent=True)
     try:
         jsonschema.validate(request_data, update_email_schema)
-    except:
-        return Response(error_message_helper("Please provide a proper JSON body."), 400, mimetype="application/json")
-    resp = token_validator(request.headers.get('Authorization'))
-    if "error" in resp:
-        return Response(error_message_helper(resp), 401, mimetype="application/json")
-    else:
-        user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
-        else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+    except jsonschema.exceptions.ValidationError as exc:
+        return Response(error_message_helper(validation_message(exc)), 400, mimetype="application/json")
+
+    user, error = authenticated_user()
+    if error:
+        return error
+
+    # A01: the path parameter used to be ignored entirely, so this answered 204
+    # "success" while quietly rewriting the caller's own address instead of the
+    # one they named. Same ownership rule as update_password.
+    if username != user.username:
+        security_log.warning('authz_denied user=%s action=update_email target=%s',
+                             log_safe(user.username), log_safe(username))
+        return Response(error_message_helper("You may only update your own email address."), 403,
+                        mimetype="application/json")
+
+    email = request_data['email']
+    # A06/A10: bound the input and reject non-strings before matching, rather
+    # than feeding arbitrary values to a backtracking regex.
+    if not isinstance(email, str) or len(email) > EMAIL_MAX_LENGTH or not EMAIL_REGEX.fullmatch(email):
+        return Response(error_message_helper("Please Provide a valid email address."), 400,
+                        mimetype="application/json")
+
+    user.email = email
+    db.session.commit()
+    responseObject = {
+        'status': 'success',
+        'data': {
+            'username': user.username,
+            'email': user.email
+        }
+    }
+    return Response(json.dumps(responseObject), 204, mimetype="application/json")
 
 
 def update_password(username):

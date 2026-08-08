@@ -1,6 +1,5 @@
 import re
 import jsonschema
-import jwt
 
 from config import db, vuln_app
 from api_views.json_schemas import *
@@ -137,18 +136,17 @@ def login_user():
 
 
 def token_validator(auth_header):
-    if auth_header:
-        try:
-            auth_token = auth_header.split(" ")[1]
-        except:
-            auth_token = ""
-    else:
-        auth_token = ""
-    if auth_token:
-        # if auth_token is valid we get back the username of the user
-        return User.decode_auth_token(auth_token)
-    else:
+    if not auth_header:
         return {'error': 'Invalid token. Please log in again.'}
+    parts = auth_header.split()
+    # A07: the scheme was never checked - `auth_header.split(" ")[1]` accepted
+    # any `<anything> <token>` header.
+    if len(parts) != 2 or parts[0].lower() != 'bearer':
+        return {'error': 'Invalid token. Please log in again.'}
+    payload = User.decode_auth_token(parts[1])
+    if not payload or not payload.get('sub'):
+        return {'error': 'Invalid token. Please log in again.'}
+    return payload
 
 
 def update_email(username):

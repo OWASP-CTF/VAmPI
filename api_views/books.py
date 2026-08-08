@@ -4,9 +4,9 @@ from api_views.users import token_validator, error_message_helper
 from config import db
 from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
+from sqlalchemy.exc import IntegrityError
 from models.user_model import User
 from models.books_model import Book
-from app import vuln
 
 
 def get_all_books():
@@ -24,7 +24,10 @@ def add_new_book():
     if "error" in resp:
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
-        user = User.query.filter_by(username=resp['sub']).first()
+        user = User.query.filter_by(username=resp.get('sub')).first()
+        if not user:
+            return Response(error_message_helper("Invalid token. Please log in again."), 401,
+                            mimetype="application/json")
 
         # check if user already has this book title
         book = Book.query.filter_by(user=user, book_title=request_data.get('book_title')).first()
@@ -34,7 +37,13 @@ def add_new_book():
             newBook = Book(book_title=request_data.get('book_title'), secret_content=request_data.get('secret'),
                            user_id=user.id)
             db.session.add(newBook)
-            db.session.commit()
+            try:
+                db.session.commit()
+            except IntegrityError:
+                # book_title is globally unique, so the title may already be taken by another user.
+                # Do not disclose the owner and do not leave the session in a failed state.
+                db.session.rollback()
+                return Response(error_message_helper("Book Already exists!"), 400, mimetype="application/json")
             responseObject = {
                 'status': 'success',
                 'message': 'Book has been added.'
@@ -47,26 +56,18 @@ def get_by_title(book_title):
     if "error" in resp:
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
-        if vuln:  # Broken Object Level Authorization
-            book = Book.query.filter_by(book_title=str(book_title)).first()
-            if book:
-                responseObject = {
-                    'book_title': book.book_title,
-                    'secret': book.secret_content,
-                    'owner': book.user.username
-                }
-                return Response(json.dumps(responseObject), 200, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Book not found!"), 404, mimetype="application/json")
+        # Object level authorization: only the owner may retrieve a book and its secret.
+        # A book owned by anybody else is indistinguishable from a book that does not exist.
+        user = User.query.filter_by(username=resp.get('sub')).first()
+        if not user:
+            return Response(error_message_helper("Book not found!"), 404, mimetype="application/json")
+        book = Book.query.filter_by(user=user, book_title=str(book_title)).first()
+        if book:
+            responseObject = {
+                'book_title': book.book_title,
+                'secret': book.secret_content,
+                'owner': book.user.username
+            }
+            return Response(json.dumps(responseObject), 200, mimetype="application/json")
         else:
-            user = User.query.filter_by(username=resp['sub']).first()
-            book = Book.query.filter_by(user=user, book_title=str(book_title)).first()
-            if book:
-                responseObject = {
-                    'book_title': book.book_title,
-                    'secret': book.secret_content,
-                    'owner': book.user.username
-                }
-                return Response(json.dumps(responseObject), 200, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Book not found!"), 404, mimetype="application/json")
+            return Response(error_message_helper("Book not found!"), 404, mimetype="application/json")

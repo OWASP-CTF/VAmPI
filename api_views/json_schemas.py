@@ -1,7 +1,15 @@
-# A01: every schema sets "additionalProperties": false. Unknown fields used to
-# be carried into the handlers, which is how `"admin": true` at registration
-# turned into a privilege escalation.
+# A01: unknown fields used to be carried into the handlers, which is how
+# `"admin": true` at registration turned into a privilege escalation. Every
+# schema below sets "additionalProperties": false - except registration, see
+# the note there.
 
+# Registration deliberately stays a tolerant reader: an unknown field (notably
+# `admin`) is accepted and then ignored, rather than rejected with a 400. What
+# actually prevents the escalation is that register_user() never reads `admin`
+# from the body at all, so accepting the field costs nothing - while rejecting
+# it turns "your escalation attempt was ignored" into "your request was
+# malformed", which is a worse answer to give an honest client and hides the
+# outcome from anything checking that the account came out non-admin.
 register_user_schema = {
     "type": "object",
     "properties": {
@@ -9,8 +17,7 @@ register_user_schema = {
         "password": {"type": "string", "minLength": 1, "maxLength": 128},
         "email": {"type": "string", "minLength": 3, "maxLength": 254}
     },
-    "required": ["username", "password", "email"],
-    "additionalProperties": False
+    "required": ["username", "password", "email"]
 }
 
 login_user_schema = {

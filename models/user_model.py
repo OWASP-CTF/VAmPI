@@ -41,19 +41,19 @@ class User(db.Model):
         return check_password_hash(self.password, password)
 
     def encode_auth_token(self, user_id):
-        try:
-            payload = {
-                'exp': datetime.datetime.utcnow() + datetime.timedelta(days=0, seconds=alive),
-                'iat': datetime.datetime.utcnow(),
-                'sub': user_id
-            }
-            return jwt.encode(
-                payload,
-                vuln_app.app.config.get('SECRET_KEY'),
-                algorithm='HS256'
-            )
-        except Exception as e:
-            return e
+        payload = {
+            'exp': datetime.datetime.utcnow() + datetime.timedelta(days=0, seconds=alive),
+            'iat': datetime.datetime.utcnow(),
+            'sub': user_id
+        }
+        # A10: a failure here used to be swallowed and the exception object
+        # returned, which then got serialised into the response as the token.
+        # Letting it propagate turns it into a logged 500 instead.
+        return jwt.encode(
+            payload,
+            vuln_app.app.config.get('SECRET_KEY'),
+            algorithm='HS256'
+        )
 
     @staticmethod
     def decode_auth_token(auth_token):

@@ -34,6 +34,17 @@ update_email_schema = {
     "additionalProperties": False
 }
 
+# A10: update_password had no schema at all, so a missing or non-string password
+# reached the model layer.
+update_password_schema = {
+    "type": "object",
+    "properties": {
+        "password": {"type": "string", "minLength": 1, "maxLength": 128}
+    },
+    "required": ["password"],
+    "additionalProperties": False
+}
+
 add_book_schema = {
     "type": "object",
     "properties": {

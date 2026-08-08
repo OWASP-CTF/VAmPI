@@ -1,7 +1,7 @@
 import re
 import jsonschema
 
-from config import db, vuln_app, security_log
+from config import db, security_log
 from api_views.json_schemas import *
 from api_views.rate_limit import is_exhausted, record_event, too_many_requests
 from flask import jsonify, Response, request, json
@@ -14,6 +14,15 @@ from werkzeug.security import check_password_hash, generate_password_hash
 # exist", which is a free username oracle.
 INVALID_CREDENTIALS = "Username or Password Incorrect!"
 
+# A07: registration answers the same way whether or not the username was taken.
+# The wording is conditional on purpose - the previous unconditional
+# "Successfully registered" told a caller whose username already existed to go
+# and log in with a password that had never been stored.
+REGISTRATION_ACCEPTED = {
+    'status': 'success',
+    'message': 'If the username was available the account has been created. Try logging in.'
+}
+
 # A07: a hash to verify against when the username is unknown, so a failed login
 # costs the same wall-clock time whether or not the account exists. Without it
 # the response latency leaks existence just as plainly as the old message did.
@@ -25,15 +34,6 @@ EMAIL_MAX_LENGTH = 254
 # minutes. This one has no nested quantifier and is matched with fullmatch()
 # against an already length-capped string.
 EMAIL_REGEX = re.compile(r'[^@\s]{1,64}@[A-Za-z0-9.-]{1,185}\.[A-Za-z]{2,63}')
-
-# A07: registration answers the same way whether or not the username was taken.
-# The wording is conditional on purpose - the previous unconditional
-# "Successfully registered" told a caller whose username already existed to go
-# and log in with a password that had never been stored.
-REGISTRATION_ACCEPTED = {
-    'status': 'success',
-    'message': 'If the username was available the account has been created. Try logging in.'
-}
 
 
 def log_safe(value):
@@ -63,6 +63,40 @@ def error_message_helper(msg):
     if isinstance(msg, dict):
         msg = msg.get('error', 'An error occurred')
     return json.dumps({"status": "fail", "message": msg})
+
+
+def token_validator(auth_header):
+    if not auth_header:
+        return {'error': 'Invalid token. Please log in again.'}
+    parts = auth_header.split()
+    # A07: the scheme was never checked - `auth_header.split(" ")[1]` accepted
+    # any `<anything> <token>` header.
+    if len(parts) != 2 or parts[0].lower() != 'bearer':
+        return {'error': 'Invalid token. Please log in again.'}
+    payload = User.decode_auth_token(parts[1])
+    if not payload or not payload.get('sub'):
+        return {'error': 'Invalid token. Please log in again.'}
+    return payload
+
+
+def authenticated_user():
+    '''
+     Resolve the caller into a User row.
+
+     Returns (user, None) on success, or (None, Response) with the 401 to send.
+     A10: every handler used to do `User.query...first()` and dereference the
+     result, so a valid token for a since-deleted account raised AttributeError
+     and became a 500.
+    '''
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return None, Response(error_message_helper(resp), 401, mimetype="application/json")
+    user = User.query.filter_by(username=resp['sub']).first()
+    if user is None:
+        security_log.info('token_rejected reason=unknown_subject')
+        return None, Response(error_message_helper("Invalid token. Please log in again."), 401,
+                              mimetype="application/json")
+    return user, None
 
 
 def get_all_users():
@@ -192,40 +226,6 @@ def login_user():
     return Response(json.dumps(responseObject), 200, mimetype="application/json")
 
 
-def token_validator(auth_header):
-    if not auth_header:
-        return {'error': 'Invalid token. Please log in again.'}
-    parts = auth_header.split()
-    # A07: the scheme was never checked - `auth_header.split(" ")[1]` accepted
-    # any `<anything> <token>` header.
-    if len(parts) != 2 or parts[0].lower() != 'bearer':
-        return {'error': 'Invalid token. Please log in again.'}
-    payload = User.decode_auth_token(parts[1])
-    if not payload or not payload.get('sub'):
-        return {'error': 'Invalid token. Please log in again.'}
-    return payload
-
-
-def authenticated_user():
-    '''
-     Resolve the caller into a User row.
-
-     Returns (user, None) on success, or (None, Response) with the 401 to send.
-     A10: every handler used to do `User.query...first()` and dereference the
-     result, so a valid token for a since-deleted account raised AttributeError
-     and became a 500.
-    '''
-    resp = token_validator(request.headers.get('Authorization'))
-    if "error" in resp:
-        return None, Response(error_message_helper(resp), 401, mimetype="application/json")
-    user = User.query.filter_by(username=resp['sub']).first()
-    if user is None:
-        security_log.info('token_rejected reason=unknown_subject')
-        return None, Response(error_message_helper("Invalid token. Please log in again."), 401,
-                              mimetype="application/json")
-    return user, None
-
-
 def update_email(username):
     request_data = request.get_json(silent=True)
     try:
@@ -302,19 +302,18 @@ def update_password(username):
 
 
 def delete_user(username):
-    resp = token_validator(request.headers.get('Authorization'))
-    if "error" in resp:
-        return Response(error_message_helper(resp), 401, mimetype="application/json")
-    else:
-        user = User.query.filter_by(username=resp['sub']).first()
-        if user.admin:
-            if bool(User.delete_user(username)):
-                responseObject = {
-                    'status': 'success',
-                    'message': 'User deleted.'
-                }
-                return Response(json.dumps(responseObject), 200, mimetype="application/json")
-            else:
-                return Response(error_message_helper("User not found!"), 404, mimetype="application/json")
-        else:
-            return Response(error_message_helper("Only Admins may delete users!"), 401, mimetype="application/json")
+    user, error = authenticated_user()
+    if error:
+        return error
+    if not user.admin:
+        security_log.warning('authz_denied user=%s action=delete_user target=%s',
+                             log_safe(user.username), log_safe(username))
+        return Response(error_message_helper("Only Admins may delete users!"), 401, mimetype="application/json")
+    if not bool(User.delete_user(username)):
+        return Response(error_message_helper("User not found!"), 404, mimetype="application/json")
+    security_log.warning('user_deleted actor=%s target=%s', log_safe(user.username), log_safe(username))
+    responseObject = {
+        'status': 'success',
+        'message': 'User deleted.'
+    }
+    return Response(json.dumps(responseObject), 200, mimetype="application/json")

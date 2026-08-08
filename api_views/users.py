@@ -10,10 +10,12 @@ from app import vuln
 
 
 def error_message_helper(msg):
+    # A05: this used to concatenate the message into a JSON string literal, so a
+    # message containing a double quote - a jsonschema error echoing user input,
+    # for instance - could inject arbitrary JSON into the response.
     if isinstance(msg, dict):
-        return '{ "status": "fail", "message": "' + msg['error'] + '"}'
-    else:
-        return '{ "status": "fail", "message": "' + msg + '"}'
+        msg = msg.get('error', 'An error occurred')
+    return json.dumps({"status": "fail", "message": msg})
 
 
 def get_all_users():

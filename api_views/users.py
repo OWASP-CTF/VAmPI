@@ -72,10 +72,13 @@ def me():
 
 
 def get_by_username(username):
-    if User.get_user(username):
-        return Response(str(User.get_user(username)), 200, mimetype="application/json")
-    else:
-        return Response(error_message_helper("User not found"), 404, mimetype="application/json")
+    # A05: a single parameterised lookup. The old code called the injectable
+    # raw-SQL helper twice per request and returned `str(user)`, which built its
+    # JSON by interpolation.
+    user = User.get_user(username)
+    if user:
+        return Response(json.dumps(user.json()), 200, mimetype="application/json")
+    return Response(error_message_helper("User not found"), 404, mimetype="application/json")
 
 
 def register_user():

@@ -30,3 +30,15 @@ def custom_problem_handler(error):
 vuln_app.add_error_handler(ProblemException, custom_problem_handler)
 
 vuln_app.add_api('openapi3.yml')
+
+# Account and book creation were unbounded, so a single client could allocate
+# rows without limit (CWE-770). The hook below budgets ONLY those two POST
+# routes; every other method+path, login included, returns from it untouched.
+# Wrapped because import-time code in this module must never raise: it is the
+# container entrypoint's first import.
+try:
+    from api_views.rate_limit import install as _install_rate_limit
+
+    _install_rate_limit(vuln_app.app)
+except Exception:
+    pass

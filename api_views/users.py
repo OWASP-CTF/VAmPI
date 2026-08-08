@@ -3,9 +3,20 @@ import jsonschema
 
 from config import db, vuln_app, security_log
 from api_views.json_schemas import *
+from api_views.rate_limit import is_exhausted, record_event, too_many_requests
 from flask import jsonify, Response, request, json
 from models.user_model import User
+from sqlalchemy.exc import IntegrityError
 from app import vuln
+
+# A07: registration answers the same way whether or not the username was taken.
+# The wording is conditional on purpose - the previous unconditional
+# "Successfully registered" told a caller whose username already existed to go
+# and log in with a password that had never been stored.
+REGISTRATION_ACCEPTED = {
+    'status': 'success',
+    'message': 'If the username was available the account has been created. Try logging in.'
+}
 
 
 def log_safe(value):
@@ -82,36 +93,41 @@ def get_by_username(username):
 
 
 def register_user():
-    request_data = request.get_json()
-    # check if user already exists
-    user = User.query.filter_by(username=request_data.get('username')).first()
-    if not user:
-        try:
-            # validate the data are in the correct form
-            jsonschema.validate(request_data, register_user_schema)
-            if vuln and 'admin' in request_data:  # User is possible to define if she/he wants to be an admin !!
-                if request_data['admin']:
-                    admin = True
-                else:
-                    admin = False
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'], admin=admin)
-            else:
-                user = User(username=request_data['username'], password=request_data['password'],
-                            email=request_data['email'])
-            db.session.add(user)
-            db.session.commit()
+    request_data = request.get_json(silent=True)
+    try:
+        # validate the data are in the correct form
+        jsonschema.validate(request_data, register_user_schema)
+    except jsonschema.exceptions.ValidationError as exc:
+        return Response(error_message_helper(validation_message(exc)), 400, mimetype="application/json")
 
-            responseObject = {
-                'status': 'success',
-                'message': 'Successfully registered. Login to receive an auth token.'
-            }
+    # Charged only once the body is known to be well formed, so a malformed
+    # flood cannot spend a legitimate client's budget.
+    if is_exhausted('register'):
+        return too_many_requests('register')
+    record_event('register')
 
-            return Response(json.dumps(responseObject), 200, mimetype="application/json")
-        except jsonschema.exceptions.ValidationError as exc:
-            return Response(error_message_helper(exc.message), 400, mimetype="application/json")
-    else:
-        return Response(error_message_helper("User already exists. Please Log in."), 200, mimetype="application/json")
+    username = request_data['username']
+    # A01: `admin` is never taken from the request body. The vulnerable build
+    # honoured it verbatim, so any registrant could make themselves an admin -
+    # and the schema now rejects the field outright.
+    if User.query.filter_by(username=username).first():
+        security_log.info('register_rejected reason=duplicate username=%s', log_safe(username))
+        return Response(json.dumps(REGISTRATION_ACCEPTED), 200, mimetype="application/json")
+
+    user = User(username=username, password=request_data['password'], email=request_data['email'])
+    db.session.add(user)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # A10: `username` is unique, so two concurrent registrations of the same
+        # name both clear the check above and one loses at the database. Roll
+        # back to keep the session usable and answer exactly as the duplicate
+        # branch does.
+        db.session.rollback()
+        security_log.info('register_rejected reason=duplicate_race username=%s', log_safe(username))
+        return Response(json.dumps(REGISTRATION_ACCEPTED), 200, mimetype="application/json")
+    security_log.info('register_success username=%s', log_safe(username))
+    return Response(json.dumps(REGISTRATION_ACCEPTED), 200, mimetype="application/json")
 
 
 def login_user():

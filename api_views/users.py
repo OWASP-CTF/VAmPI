@@ -1,4 +1,3 @@
-import re
 import jsonschema
 import jwt
 
@@ -14,6 +13,28 @@ def error_message_helper(msg):
         return '{ "status": "fail", "message": "' + msg['error'] + '"}'
     else:
         return '{ "status": "fail", "message": "' + msg + '"}'
+
+
+def is_valid_email(email):
+    if not isinstance(email, str) or len(email) > 254 or email.count('@') != 1:
+        return False
+
+    local_part, domain = email.split('@')
+    if not local_part or len(local_part) > 64 or not domain:
+        return False
+    if not local_part[0].isalnum() or not local_part[-1].isalnum():
+        return False
+    if not all(character.isascii() and (character.isalnum() or character in '-._')
+               for character in local_part):
+        return False
+
+    labels = domain.split('.')
+    if len(labels) < 2 or not 2 <= len(labels[-1]) <= 9 or not labels[-1].isalpha():
+        return False
+    return all(label and len(label) <= 63 and label[0].isalnum() and label[-1].isalnum()
+               and all(character.isascii() and (character.isalnum() or character in '-_')
+                       for character in label)
+               for label in labels)
 
 
 def get_all_users():
@@ -140,40 +161,20 @@ def update_email(username):
         return Response(error_message_helper(resp), 401, mimetype="application/json")
     else:
         user = User.query.filter_by(username=resp['sub']).first()
-        if vuln:  # Regex DoS
-            match = re.search(
-                r"^([0-9a-zA-Z]([-.\w]*[0-9a-zA-Z])*@{1}([0-9a-zA-Z][-\w]*[0-9a-zA-Z]\.)+[a-zA-Z]{2,9})$",
-                str(request_data.get('email')))
-            if match:
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
+        if is_valid_email(request_data.get('email')):
+            user.email = request_data.get('email')
+            db.session.commit()
+            responseObject = {
+                'status': 'success',
+                'data': {
+                    'username': user.username,
+                    'email': user.email
                 }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            }
+            return Response(json.dumps(responseObject), 204, mimetype="application/json")
         else:
-            regex = '^[a-z0-9]+[\._]?[a-z0-9]+[@]\w+[.]\w{2,3}$'
-            if (re.search(regex, request_data.get('email'))):
-                user.email = request_data.get('email')
-                db.session.commit()
-                responseObject = {
-                    'status': 'success',
-                    'data': {
-                        'username': user.username,
-                        'email': user.email
-                    }
-                }
-                return Response(json.dumps(responseObject), 204, mimetype="application/json")
-            else:
-                return Response(error_message_helper("Please Provide a valid email address."), 400,
-                                mimetype="application/json")
+            return Response(error_message_helper("Please Provide a valid email address."), 400,
+                            mimetype="application/json")
 
 
 def update_password(username):

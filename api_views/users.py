@@ -1,6 +1,8 @@
 import re
 import jsonschema
 import jwt
+from collections import defaultdict, deque
+from time import monotonic
 
 from config import db, vuln_app
 from api_views.json_schemas import *
@@ -8,12 +10,32 @@ from flask import jsonify, Response, request, json
 from models.user_model import User
 from app import vuln
 
+LOGIN_RATE_LIMIT = 5
+LOGIN_RATE_WINDOW_SECONDS = 60
+_login_attempts = defaultdict(deque)
+
 
 def error_message_helper(msg):
     if isinstance(msg, dict):
         return '{ "status": "fail", "message": "' + msg['error'] + '"}'
     else:
         return '{ "status": "fail", "message": "' + msg + '"}'
+
+
+def _login_rate_limit_key():
+    return request.remote_addr or 'unknown'
+
+
+def _login_retry_after_seconds():
+    now = monotonic()
+    attempts = _login_attempts[_login_rate_limit_key()]
+    window_start = now - LOGIN_RATE_WINDOW_SECONDS
+    while attempts and attempts[0] <= window_start:
+        attempts.popleft()
+    if len(attempts) >= LOGIN_RATE_LIMIT:
+        return max(1, int(LOGIN_RATE_WINDOW_SECONDS - (now - attempts[0])))
+    attempts.append(now)
+    return None
 
 
 def get_all_users():
@@ -86,6 +108,12 @@ def login_user():
     request_data = request.get_json()
 
     try:
+        retry_after = _login_retry_after_seconds()
+        if retry_after is not None:
+            response = Response(error_message_helper("Too many login attempts. Please try again later."), 429,
+                                mimetype="application/json")
+            response.headers['Retry-After'] = str(retry_after)
+            return response
         # validate the data are in the correct form
         jsonschema.validate(request_data, login_user_schema)
         # fetching user data if the user exists

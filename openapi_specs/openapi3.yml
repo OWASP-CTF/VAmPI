@@ -89,9 +89,11 @@ paths:
     get:
       tags:
         - users
-      summary: Retrieves all details for all users
-      description: Displays all details for all users
+      summary: Retrieves all details for all users (admin only)
+      description: Displays all details for all users. Requires an authenticated admin bearer token.
       operationId: api_views.users.debug
+      security:
+        - bearerAuth: []
       responses:
         '200':
           description: See all details of the users
@@ -111,12 +113,13 @@ paths:
                         email:
                           type: string
                           example: 'mail1@mail.com'
-                        password:
-                          type: string
-                          example: 'pass1'
                         username:
                           type: string
                           example: 'name1'
+        '401':
+          description: Missing or invalid auth token
+        '403':
+          description: Authenticated user is not an admin
   /users/v1/register:
     post:
       tags:

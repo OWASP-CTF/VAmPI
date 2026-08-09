@@ -1,4 +1,6 @@
 import re
+from collections import defaultdict, deque
+import time
 import jsonschema
 import jwt
 
@@ -7,6 +9,11 @@ from api_views.json_schemas import *
 from flask import jsonify, Response, request, json
 from models.user_model import User
 from app import vuln
+
+
+_LOGIN_LIMIT = 5
+_LOGIN_WINDOW = 60
+_login_attempts = defaultdict(deque)
 
 
 def error_message_helper(msg):
@@ -83,6 +90,15 @@ def register_user():
 
 
 def login_user():
+    now = time.monotonic()
+    client = request.remote_addr or 'unknown'
+    attempts = _login_attempts[client]
+    while attempts and now - attempts[0] >= _LOGIN_WINDOW:
+        attempts.popleft()
+    if len(attempts) >= _LOGIN_LIMIT:
+        return Response(error_message_helper("Too many login attempts. Please try again later."), 429,
+                        mimetype="application/json")
+    attempts.append(now)
     request_data = request.get_json()
 
     try:

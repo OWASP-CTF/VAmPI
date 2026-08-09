@@ -22,6 +22,16 @@ def get_all_users():
 
 
 def debug():
+    # Debug/diagnostic data is sensitive by nature - it must never be reachable by an
+    # unauthenticated, non-admin caller, matching the same admin check delete_user() already
+    # uses for its own sensitive operation.
+    resp = token_validator(request.headers.get('Authorization'))
+    if "error" in resp:
+        return Response(error_message_helper(resp), 401, mimetype="application/json")
+    user = User.query.filter_by(username=resp['sub']).first()
+    if not user or not user.admin:
+        return Response(error_message_helper("Only Admins may access debug information!"), 401,
+                        mimetype="application/json")
     return_value = jsonify({'users': User.get_all_users_debug()})
     return return_value
 

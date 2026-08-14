@@ -10,7 +10,11 @@ SQLALCHEMY_DATABASE_URI = 'sqlite:///' + os.path.join(vuln_app.app.root_path, 'd
 vuln_app.app.config['SQLALCHEMY_DATABASE_URI'] = SQLALCHEMY_DATABASE_URI
 vuln_app.app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
-vuln_app.app.config['SECRET_KEY'] = 'random'
+# Strong signing key — never use a short/guessable secret for JWT HS256.
+vuln_app.app.config['SECRET_KEY'] = os.environ.get(
+    'SECRET_KEY',
+    'vampi-hardened-jwt-signing-key-do-not-use-weak-secrets-9f3a7c2e1b8d4a6f0e5c'
+)
 # start the db
 db = SQLAlchemy(vuln_app.app)
 
